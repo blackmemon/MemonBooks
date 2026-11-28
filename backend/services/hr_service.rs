@@ -11,6 +11,7 @@ use crate::backend::master_lists::hr_rules::{self, LeaveAction};
 use crate::backend::master_lists::{ListKind, MasterListRepository, MasterRecord};
 use crate::backend::repositories::accounting_repository::AccountingRepository;
 use crate::backend::services::document_service::DocumentService;
+use crate::backend::services::hr_admin_store;
 use crate::backend::transactions::documents::{parse_date, Document, Kind};
 use crate::backend::transactions::transaction::Transaction;
 use crate::backend::transactions::transaction_lines::TransactionLine;
@@ -694,6 +695,39 @@ impl HrService {
         Ok((created, skipped, problems))
     }
 
+    /// Stores every punch of the pasted log for `device` (Recent punches on
+    /// the Biometric page) and updates attendance from it. Returns
+    /// `(punches stored, days created, days skipped, problems)`.
+    pub fn sync_punches(&self, company: i64, device: &str, text: &str) -> AppResult<(usize, usize, usize, Vec<String>)> {
+        let (rows, bad) = hr_admin_store::parse_log(text);
+        if !bad.is_empty() {
+            return invalid(bad.join(" "));
+        }
+        if rows.is_empty() {
+            return invalid("Paste the punches first.");
+        }
+        let employees = self.employees(company);
+        let name_of = |code: &str| {
+            let code: u32 = code.parse().ok()?;
+            employees.iter().find(|(number, _, _)| hr_rules::employee_code(number) == Some(code)).map(|(_, name, _)| name.clone())
+        };
+        let stored = hr_admin_store::HrAdminStore::new(self.db.clone()).record_punches(company, device, &rows, &name_of)?;
+        let (created, skipped, problems) = self.import_punches(company, text)?;
+        Ok((stored, created, skipped, problems))
+    }
+
+    /// The artifact's "Simulate device sync": today's in and out punches
+    /// for every active employee, stored and applied like a real import.
+    pub fn simulate_sync(&self, company: i64, device: &str, today: NaiveDate) -> AppResult<(usize, usize, usize, Vec<String>)> {
+        let docs = DocumentService::new(self.db.clone()).list(company, Kind::Employee)?;
+        let codes: Vec<u32> = docs.iter().filter(|e| e.status == "Active").filter_map(|e| hr_rules::employee_code(&e.number)).collect();
+        let text = hr_admin_store::simulated_log(&codes, today);
+        if text.is_empty() {
+            return invalid("Nothing to simulate today.");
+        }
+        self.sync_punches(company, device, &text)
+    }
+
     /// The artifact's `attSave`: marks `status` (with the in and out times
     /// and a note) for the employee on each day from `from` to `to`,
     /// skipping Sundays and replacing a day's earlier mark. A Present mark
@@ -1326,6 +1360,26 @@ mod tests {
         // Importing again changes nothing.
         let (created, skipped, _) = s.import_punches(c, log).unwrap();
         assert_eq!((created, skipped), (0, 2));
+    }
+
+    #[test]
+    fn a_sync_stores_every_punch_and_a_simulated_sync_covers_active_employees() {
+        let (s, c) = setup();
+        let store = hr_admin_store::HrAdminStore::new(s.db.clone());
+        let log = "1001, 2026-11-23 09:40\n1001, 2026-11-23 13:00\n1001, 2026-11-23 18:05\n7, 2026-11-23 09:00";
+        let (stored, created, skipped, problems) = s.sync_punches(c, "Front door", log).unwrap();
+        assert_eq!((stored, created, skipped), (4, 1, 0));
+        assert_eq!(problems, vec!["Unknown code 7"]);
+        let recent = store.recent_punches(c, 10);
+        assert_eq!(recent.len(), 4, "all punches kept, not only the first and last");
+        assert_eq!(recent[0].result, "Unknown code");
+        assert_eq!(recent[1].employee, "Hira Malik");
+        assert!(s.sync_punches(c, "Front door", "nonsense").is_err());
+        assert!(s.sync_punches(c, "", "").is_err());
+        // Wednesday: both punches of the one active employee; Sunday: nothing.
+        let (stored, created, _, _) = s.simulate_sync(c, "Front door", d("2026-11-25")).unwrap();
+        assert_eq!((stored, created), (2, 1));
+        assert!(s.simulate_sync(c, "Front door", d("2026-11-29")).is_err());
     }
 
     #[test]

@@ -93,6 +93,11 @@ impl DocumentService {
             db,
         }
     }
+    /// The number a new document of `kind` would get now (the form shows it
+    /// and lets the user change it).
+    pub fn next_number(&self, company: i64, kind: Kind) -> String {
+        self.db.with_connection(|c| crate::backend::settings::numbering::next_number(c, company, kind)).unwrap_or_default()
+    }
     pub fn list(&self, company: i64, kind: Kind) -> AppResult<Vec<Document>> {
         self.repo.list(company, kind)
     }
@@ -139,6 +144,9 @@ impl DocumentService {
         match before {
             Some(before) => {
                 let mut changes: Vec<(String, String, String)> = vec![("Status".into(), before.status.clone(), saved.status.clone())];
+                if before.number != saved.number {
+                    changes.push(("Number".into(), before.number.clone(), saved.number.clone()));
+                }
                 let keys: std::collections::BTreeSet<&String> = before.fields.keys().chain(saved.fields.keys()).collect();
                 for key in keys {
                     let old = before.fields.get(key).cloned().unwrap_or_default();

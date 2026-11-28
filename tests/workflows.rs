@@ -856,3 +856,49 @@ fn archiving_sets_a_record_aside_without_touching_it_and_restoring_brings_it_bac
     assert!(!s.get(c, ids[0]).unwrap().archived);
     assert!(s.get(c, ids[1]).unwrap().archived);
 }
+#[test]
+fn a_typed_number_is_kept_unique_and_can_be_changed_on_a_draft() {
+    let (_db, s, c) = setup();
+    assert_eq!(s.next_number(c, Kind::SaleInvoice), "SI-1001");
+    let mut first = sale(c);
+    first.number = "INV-77".into();
+    let first = s.save(&first).unwrap();
+    assert_eq!(first.number, "INV-77");
+    // An empty number still gets the next automatic one.
+    let second = s.save(&sale(c)).unwrap();
+    assert_eq!(second.number, "SI-1001");
+    // The same number again is refused; trimmed.
+    let mut dup = sale(c);
+    dup.number = " INV-77 ".into();
+    assert!(s.save(&dup).unwrap_err().to_string().contains("already used"));
+    // The database keeps numbers unique across the company, so another kind is refused too.
+    let mut quote = Document::new(c, Kind::Quotation);
+    quote.number = "INV-77".into();
+    quote.set("Customer", "1 · Customer");
+    quote.lines = vec![line(&[("Item", "1 · Widget"), ("Qty", "1"), ("Unit Price", "5")])];
+    assert!(s.save(&quote).unwrap_err().to_string().contains("already used"));
+    // Renaming a draft works, to a free number only.
+    let mut edit = s.get(c, second.id.unwrap()).unwrap();
+    edit.number = "INV-77".into();
+    assert!(s.save(&edit).is_err());
+    edit.number = "INV-78".into();
+    let renamed = s.save(&edit).unwrap();
+    assert_eq!(renamed.number, "INV-78");
+    assert_eq!(s.get(c, renamed.id.unwrap()).unwrap().number, "INV-78");
+    // Saving a record under its own number is not a clash.
+    assert!(s.save(&renamed).is_ok());
+}
+#[test]
+fn the_discount_is_a_percentage_of_quantity_times_price() {
+    let mut d = sale_with_discount("25");
+    d.recalculate().unwrap();
+    // 2 x 50 = 100, less 25 % = 75, plus 10 % tax = 82.50
+    assert_eq!(num(&d.fields, "Total Discount").unwrap(), dec!(25));
+    assert_eq!(num(&d.fields, "Total Amount").unwrap(), dec!(82.50));
+    assert!(sale_with_discount("101").recalculate().is_err());
+}
+fn sale_with_discount(percent: &str) -> Document {
+    let mut d = sale(1);
+    d.lines[0].insert("Discount".into(), percent.into());
+    d
+}

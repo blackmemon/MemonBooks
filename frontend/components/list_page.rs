@@ -118,6 +118,14 @@ pub fn tool_button<'a, M: Clone + 'a>(theme: Theme, label: &'a str, on_press: M)
     .into()
 }
 
+/// A step button of a run card (`.btn` or `.btn.out`): primary when
+/// `primary`, greyed out and inert when `on_press` is `None`.
+pub fn step_button<'a, M: Clone + 'a>(theme: Theme, label: &'a str, primary: bool, on_press: Option<M>) -> Element<'a, M> {
+    let b = button(text(label).size(typography::caption()).font(fonts::MEDIUM).wrapping(Wrapping::None)).padding([spacing::SPACE_8, spacing::SPACE_10]);
+    let b = if primary { b.style(button_style::primary(theme)) } else { b.style(button_style::outlined(theme, false)) };
+    b.on_press_maybe(on_press).into()
+}
+
 /// What a list page may add to the toolbar: the Export button's label, and
 /// a second line of buttons (the document lists put Load Template and the
 /// primary button there, as the artifact's wrapped `.abar` does).

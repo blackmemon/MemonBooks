@@ -315,6 +315,12 @@ pub fn view_embedded(state: &State, theme: Theme) -> Element<'_, Message> {
         .into()
 }
 
+/// The list without its own scroll area, for a page that stacks it with
+/// other cards inside one scrolling page (Fill height does not fit there).
+pub fn view_inline(state: &State, theme: Theme) -> Element<'_, Message> {
+    container(content(state, theme)).padding(page_padding()).width(Length::Fill).into()
+}
+
 fn page_padding() -> iced::Padding {
     iced::Padding { top: 0.0, right: spacing::page_gutter(), bottom: spacing::page_gutter(), left: spacing::page_gutter() }
 }

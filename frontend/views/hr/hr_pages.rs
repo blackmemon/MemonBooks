@@ -30,7 +30,7 @@ fn scroll<'a>(content: Element<'a, Message>) -> Element<'a, Message> {
     .into()
 }
 
-fn input<'a>(theme: Theme, placeholder: &str, value: &str, on_input: impl Fn(String) -> Message + 'a) -> Element<'a, Message> {
+pub fn input<'a>(theme: Theme, placeholder: &str, value: &str, on_input: impl Fn(String) -> Message + 'a) -> Element<'a, Message> {
     text_input(placeholder, value)
         .on_input(on_input)
         .style(inputs::text(theme))
@@ -40,7 +40,7 @@ fn input<'a>(theme: Theme, placeholder: &str, value: &str, on_input: impl Fn(Str
         .into()
 }
 
-fn select<'a>(theme: Theme, options: Vec<String>, selected: String, on_select: impl Fn(String) -> Message + 'a) -> Element<'a, Message> {
+pub fn select<'a>(theme: Theme, options: Vec<String>, selected: String, on_select: impl Fn(String) -> Message + 'a) -> Element<'a, Message> {
     dropdown::form_select(theme, options, Some(selected), on_select)
         .menu_style(dropdown::dropdown_menu(theme))
         .into()
@@ -406,6 +406,7 @@ pub fn attendance_overlay(state: &State, theme: Theme) -> Option<Element<'_, Mes
             on_next: at.filter(|i| i + 1 < names.len()).map(|_| Message::AttEmployee(1)),
             on_close: Message::AttClose,
             on_add: Message::AttAdd(Some(who.clone())),
+            on_preview: Message::PreviewProfile(who.clone()),
             stats,
             month: month_title(&state.month),
             on_month_prev: Message::MonthShift(-1),

@@ -3,8 +3,9 @@
 //! title, party and meta block, item table, totals, terms, signature lines,
 //! footer, watermark, QR code and barcode of one sample document.
 
-use iced::widget::{column, container, row, text, Space};
-use iced::{Alignment, Background, Color, Element, Length, Padding};
+use iced::widget::canvas::{self, Canvas};
+use iced::widget::{column, container, row, stack, svg, text, Space};
+use iced::{Alignment, Background, Color, Element, Length, Padding, Point, Radians, Rectangle, Renderer};
 
 use crate::backend::reports::template_design::Preview;
 use crate::frontend::components::colors::Theme;
@@ -28,6 +29,8 @@ pub struct Paper<'a> {
     pub band: bool,
     pub logo: bool,
     pub logo_text: &'a str,
+    /// The logo image (an SVG wrapping it) and its width over height.
+    pub logo_image: Option<(&'a svg::Handle, f32)>,
     pub show_title: bool,
     pub page_mm: (f32, f32),
     /// Top, right, bottom, left.
@@ -75,8 +78,12 @@ pub fn view<'a, M: 'a>(theme: Theme, p: Paper<'a>) -> Element<'a, M> {
     let bold = |s: String, px: f32, c: Color| text(s).size(px).font(fonts::BOLD).color(c);
     let v = p.preview;
 
-    let logo_box: Option<Element<'a, M>> = p.logo.then(|| {
+    let logo_box: Option<Element<'a, M>> = p.logo.then(|| -> Element<'a, M> {
         let side = 20.0 * scale;
+        if let Some((handle, ratio)) = p.logo_image {
+            let height = side;
+            return svg(handle.clone()).width(Length::Fixed(height * ratio)).height(Length::Fixed(height)).into();
+        }
         container(text(p.logo_text.chars().take(3).collect::<String>()).size(side * 0.42).font(fonts::BOLD).color(Color::WHITE))
             .width(Length::Fixed(side))
             .height(Length::Fixed(side))
@@ -199,11 +206,13 @@ pub fn view<'a, M: 'a>(theme: Theme, p: Paper<'a>) -> Element<'a, M> {
     if !v.footer.trim().is_empty() {
         sheet = sheet.push(container(plain(v.footer.clone(), size * 0.85)).width(Length::Fill).align_x(iced::alignment::Horizontal::Center));
     }
-    if !v.watermark.is_empty() {
-        sheet = sheet.push(container(text(v.watermark.clone()).size(size * 2.4).font(fonts::BOLD).color(Color { a: 0.18, ..GREY })).width(Length::Fill).align_x(iced::alignment::Horizontal::Center));
-    }
     let height = if p.thermal { Length::Shrink } else { Length::Fixed(ph * scale) };
-    let paper = container(sheet)
+    let mut layers = stack![container(sheet).width(Length::Fill).height(Length::Fill)];
+    if !v.watermark.is_empty() {
+        let font_px = pw.min(ph) * scale * WATERMARK_SCALE;
+        layers = layers.push(Canvas::new(Watermark { word: v.watermark.clone(), size: font_px }).width(Length::Fill).height(Length::Fill));
+    }
+    let paper = container(layers)
         .padding(Padding { top, right, bottom, left })
         .width(Length::Fixed(pw * scale))
         .height(height)
@@ -214,4 +223,40 @@ pub fn view<'a, M: 'a>(theme: Theme, p: Paper<'a>) -> Element<'a, M> {
             ..Default::default()
         });
     container(paper).width(Length::Fill).center_x(Length::Fill).into()
+}
+
+/// The watermark's font size is this part of the page's shorter side (`.dtwm`).
+const WATERMARK_SCALE: f32 = 0.22;
+/// `rotate(-35deg)`.
+const WATERMARK_TILT: f32 = -35.0 * std::f32::consts::PI / 180.0;
+/// `.dtwm` opacity.
+const WATERMARK_OPACITY: f32 = 0.1;
+/// `.dtwm` sits at 46 % of the sheet's height.
+const WATERMARK_TOP: f32 = 0.46;
+
+/// The diagonal word across the sheet.
+struct Watermark {
+    word: String,
+    size: f32,
+}
+
+impl<M> canvas::Program<M> for Watermark {
+    type State = ();
+
+    fn draw(&self, _state: &(), renderer: &Renderer, _theme: &iced::Theme, bounds: Rectangle, _cursor: iced::mouse::Cursor) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        frame.translate(iced::Vector::new(bounds.width / 2.0, bounds.height * WATERMARK_TOP));
+        frame.rotate(Radians(WATERMARK_TILT));
+        frame.fill_text(canvas::Text {
+            content: self.word.clone(),
+            position: Point::ORIGIN,
+            color: Color { a: WATERMARK_OPACITY, ..Color::BLACK },
+            size: self.size.into(),
+            font: fonts::BOLD,
+            horizontal_alignment: iced::alignment::Horizontal::Center,
+            vertical_alignment: iced::alignment::Vertical::Center,
+            ..canvas::Text::default()
+        });
+        vec![frame.into_geometry()]
+    }
 }

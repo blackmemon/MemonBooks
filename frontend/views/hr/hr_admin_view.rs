@@ -9,17 +9,19 @@ use iced::{Alignment, Element, Length};
 use rust_decimal::Decimal;
 
 use crate::backend::master_lists::hr_reports;
-use crate::backend::master_lists::hr_rules::{PayslipLanguage, PayslipLabels};
+use crate::backend::master_lists::hr_rules::{PayslipLabels, PayslipLanguage};
 use crate::backend::master_lists::settings_store::{SettingsStore, PAYROLL_AUTO_POST};
 use crate::backend::master_lists::{ListKind, MasterListRepository, MasterRecord};
 use crate::backend::reports::document_reports::ReportTable;
 use crate::backend::reports::pdf;
 use crate::backend::services::document_service::DocumentService;
+use crate::backend::services::hr_admin_store::{HrAdminStore, PayrollRun, PayslipTemplate, Punch, RunAction};
 use crate::backend::services::hr_service::{EligibleIncrement, HrService, Portal};
 use crate::backend::transactions::documents::{Document, Kind};
+use crate::frontend::components::badges::BadgeTone;
 use crate::frontend::components::colors::Theme;
 use crate::frontend::components::{
-    card_blocks, datepicker, states, dropdown, fonts, inputs, list_page, panels, record_drawer::Editor, spacing, tabs, typography,
+    card_blocks, datepicker, states, dropdown, fonts, inputs, labels, list_page, panels, record_drawer::Editor, spacing, tabs, typography,
 };
 use crate::frontend::views::hr::{hr_pages, portal_view};
 use crate::frontend::views::setup::master_list_view;
@@ -235,6 +237,28 @@ pub struct ReportFilter {
     pub department: String,
 }
 
+/// The payslip lines that depend on the employee and month: shown when the
+/// template's matching switch is on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SlipInfo {
+    pub company: String,
+    pub attendance: String,
+    pub loan: String,
+    pub leave: String,
+    pub structure: String,
+}
+
+/// The six check boxes of the payslip template.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TplFlag {
+    Company,
+    Attendance,
+    Loan,
+    Leave,
+    Structure,
+    Signature,
+}
+
 #[derive(Debug, Clone)]
 pub struct State {
     pub group: usize,
@@ -274,7 +298,16 @@ pub struct State {
     pub team: Vec<Document>,
     pub payrolls: Vec<Document>,
     pub payslip: Option<usize>,
-    pub language: PayslipLanguage,
+    /// The payslip template (Payslips page, saved on every change) and the
+    /// employee-specific lines it can show for the payslip on view.
+    pub template: PayslipTemplate,
+    pub slip_info: SlipInfo,
+    /// Biometric: the newest stored punches. Payroll: the month's run.
+    pub punches: Vec<Punch>,
+    pub run: PayrollRun,
+    /// Set by Preview in the attendance editor: the employee number whose
+    /// profile the app should open (the shell takes it).
+    pub open_profile: Option<String>,
     pub employee: Option<String>,
     /// Self-service: the chosen employee's own data and the month shown.
     pub portal: Option<Portal>,
@@ -323,7 +356,11 @@ impl Default for State {
             team: Vec::new(),
             payrolls: Vec::new(),
             payslip: None,
-            language: PayslipLanguage::English,
+            template: PayslipTemplate::default(),
+            slip_info: SlipInfo::default(),
+            punches: Vec::new(),
+            run: PayrollRun::new(""),
+            open_profile: None,
             employee: None,
             portal: None,
             ss_month: chrono::Local::now().format("%Y-%m").to_string(),
@@ -396,7 +433,14 @@ pub enum Message {
     GeneratePayroll,
     ToggleAutoPost,
     Payslip(usize),
-    Language(PayslipLanguage),
+    TplTitle(String),
+    TplLanguage(PayslipLanguage),
+    TplHeader(String),
+    TplFooter(String),
+    TplFlag(TplFlag),
+    SimulateSync,
+    RunStep(RunAction),
+    PreviewProfile(String),
     DownloadPayslip,
     Employee(String),
     SsMonth(String),
@@ -447,7 +491,10 @@ fn open_page(state: &mut State, ctx: &Ctx) {
             state.list = master_list_view::load(ctx, ListKind::Loans);
             state.list.filter = Some(("Kind", "Advance"));
         }
-        Page::Biometric => state.list = master_list_view::load(ctx, ListKind::BiometricDevices),
+        Page::Biometric => {
+            state.list = master_list_view::load(ctx, ListKind::BiometricDevices);
+            state.punches = HrAdminStore::new(ctx.db.clone()).recent_punches(ctx.company_id, PUNCHES_SHOWN);
+        }
         Page::Increments => {
             state.list = master_list_view::load(ctx, ListKind::IncrementRules);
             state.inc_rules = service
@@ -487,10 +534,15 @@ fn open_page(state: &mut State, ctx: &Ctx) {
             }
             refresh_portal(state, ctx);
         }
-        Page::Payroll => state.workflow = workflow_view::load(ctx, Kind::Payroll),
+        Page::Payroll => {
+            state.workflow = workflow_view::load(ctx, Kind::Payroll);
+            refresh_run(state, ctx);
+        }
         Page::Payslips => {
             state.payrolls = docs.list(ctx.company_id, Kind::Payroll).unwrap_or_default();
             state.payslip = (!state.payrolls.is_empty()).then_some(0);
+            state.template = HrAdminStore::new(ctx.db.clone()).template(ctx.company_id);
+            refresh_slip(state, ctx);
         }
         Page::Reports => {
             state.departments = service.list(ctx.company_id, ListKind::Departments).unwrap_or_default();
@@ -601,6 +653,7 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx) {
         Message::Month(month) => {
             state.month = month;
             rebuild_report(state, ctx);
+            refresh_run(state, ctx);
         }
         Message::MonthShift(delta) => {
             let first = chrono::NaiveDate::parse_from_str(&format!("{}-01", state.month), "%Y-%m-%d")
@@ -616,6 +669,7 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx) {
         Message::MonthToday => {
             state.month = chrono::Local::now().format("%Y-%m").to_string();
             rebuild_report(state, ctx);
+            refresh_run(state, ctx);
         }
         Message::AttStatus(status) => state.att_status = if status == "All statuses" { String::new() } else { status },
         Message::AttQuery(query) => state.att_query = query,
@@ -826,16 +880,42 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx) {
         Message::PunchText(action) => state.punch_text.perform(action),
         Message::PunchDevice(name) => state.punch_device = name,
         Message::ImportPunches => {
-            match HrService::new(ctx.db.clone()).import_punches(ctx.company_id, &state.punch_text.text()) {
-                Ok((created, skipped, problems)) => {
-                    state.message = Some(format!(
-                        "Imported {created} day(s); {skipped} already had attendance."
-                    ));
-                    state.error = (!problems.is_empty()).then(|| problems.join(" "));
-                    state.punch_text = Editor::default();
+            let device = chosen_device(state);
+            let result = HrService::new(ctx.db.clone()).sync_punches(ctx.company_id, &device, &state.punch_text.text());
+            if result.is_ok() {
+                state.punch_text = Editor::default();
+            }
+            report_sync(state, ctx, result);
+        }
+        Message::SimulateSync => {
+            let device = chosen_device(state);
+            let result = HrService::new(ctx.db.clone()).simulate_sync(ctx.company_id, &device, chrono::Local::now().date_naive());
+            report_sync(state, ctx, result);
+        }
+        Message::RunStep(action) => {
+            let month_ok = chrono::NaiveDate::parse_from_str(&format!("{}-01", state.month), "%Y-%m-%d").is_ok();
+            if !month_ok {
+                state.error = Some("Enter the month as YYYY-MM.".into());
+                return;
+            }
+            let who = "Admin";
+            match HrAdminStore::new(ctx.db.clone()).step(ctx.company_id, &state.month, action, who, chrono::Local::now().date_naive()) {
+                Ok(run) => {
+                    state.message = Some(format!("Payroll for {} is now {}.", run.month, run.status));
+                    state.error = None;
+                    state.run = run;
                 }
                 Err(err) => state.error = Some(err.to_string()),
             }
+        }
+        Message::PreviewProfile(name) => {
+            state.open_profile = state
+                .team
+                .iter()
+                .find(|e| format!("{} {}", e.get("First Name"), e.get("Last Name")).trim() == name)
+                .map(|e| e.number.clone());
+            state.att_employee = None;
+            state.att_dlg = None;
         }
         Message::Headcount(index, delta) => {
             let Some(record) = state.departments.get(index).cloned() else {
@@ -876,13 +956,30 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx) {
                 Err(err) => state.error = Some(err.to_string()),
             }
         }
-        Message::Payslip(index) => state.payslip = Some(index),
-        Message::Language(language) => state.language = language,
+        Message::Payslip(index) => {
+            state.payslip = Some(index);
+            refresh_slip(state, ctx);
+        }
+        Message::TplTitle(v) => edit_template(state, ctx, |t| t.title = v),
+        Message::TplLanguage(l) => edit_template(state, ctx, |t| t.language = if l == PayslipLanguage::RomanUrdu { "ur".into() } else { "en".into() }),
+        Message::TplHeader(v) => edit_template(state, ctx, |t| t.header = v),
+        Message::TplFooter(v) => edit_template(state, ctx, |t| t.footer = v),
+        Message::TplFlag(flag) => edit_template(state, ctx, |t| {
+            let f = match flag {
+                TplFlag::Company => &mut t.company,
+                TplFlag::Attendance => &mut t.attendance,
+                TplFlag::Loan => &mut t.loan,
+                TplFlag::Leave => &mut t.leave,
+                TplFlag::Structure => &mut t.structure,
+                TplFlag::Signature => &mut t.signature,
+            };
+            *f = !*f;
+        }),
         Message::DownloadPayslip => {
             let Some(payroll) = state.payslip.and_then(|i| state.payrolls.get(i)) else {
                 return;
             };
-            let (title, lines) = payslip_lines(payroll, state.language);
+            let (title, lines) = payslip_lines_with(payroll, &state.template, &state.slip_info);
             let file = format!(
                 "payslip-{}-{}.pdf",
                 payroll.get("Employee Name").replace(' ', "_"),
@@ -975,8 +1072,87 @@ fn money(text: &str) -> String {
     format!("{:.2}", text.trim().parse::<Decimal>().unwrap_or_default().round_dp(2))
 }
 
+/// How many punches Recent punches lists (the artifact shows 200).
+const PUNCHES_SHOWN: usize = 200;
+
+/// The device the Import punches card is set to: the picked one, else the first.
+fn chosen_device(state: &State) -> String {
+    if state.punch_device.is_empty() {
+        state.list.records.first().map(|r| r.name.clone()).unwrap_or_default()
+    } else {
+        state.punch_device.clone()
+    }
+}
+
+/// Shows what an import or simulated sync did and reloads the punch table.
+fn report_sync(state: &mut State, ctx: &Ctx, result: crate::backend::core::errors::AppResult<(usize, usize, usize, Vec<String>)>) {
+    match result {
+        Ok((_, created, skipped, problems)) => {
+            state.message = Some(format!("{created} attendance day(s) updated; {skipped} already had attendance."));
+            state.error = (!problems.is_empty()).then(|| format!("{} punch(es) have an unknown code.", problems.len()));
+        }
+        Err(err) => state.error = Some(err.to_string()),
+    }
+    state.punches = HrAdminStore::new(ctx.db.clone()).recent_punches(ctx.company_id, PUNCHES_SHOWN);
+}
+
+/// Loads the payroll run of the month on show.
+fn refresh_run(state: &mut State, ctx: &Ctx) {
+    state.run = HrAdminStore::new(ctx.db.clone()).run(ctx.company_id, &state.month);
+}
+
+/// Changes the payslip template and saves it.
+fn edit_template(state: &mut State, ctx: &Ctx, change: impl FnOnce(&mut PayslipTemplate)) {
+    change(&mut state.template);
+    if let Err(err) = HrAdminStore::new(ctx.db.clone()).save_template(ctx.company_id, &state.template) {
+        state.error = Some(err.to_string());
+    }
+}
+
+/// Fills the employee-specific payslip lines for the payslip on view.
+fn refresh_slip(state: &mut State, ctx: &Ctx) {
+    state.slip_info = SlipInfo::default();
+    let Some(payroll) = state.payslip.and_then(|i| state.payrolls.get(i)) else {
+        return;
+    };
+    state.slip_info.company = ctx
+        .db
+        .with_connection(|c| Ok(c.query_row("SELECT name FROM companies WHERE id=?1", [ctx.company_id], |r| r.get::<_, String>(0)).unwrap_or_default()))
+        .unwrap_or_default();
+    let (name, period) = (payroll.get("Employee Name").to_string(), payroll.get("Period").to_string());
+    let employees = DocumentService::new(ctx.db.clone()).list(ctx.company_id, Kind::Employee).unwrap_or_default();
+    let Some(employee) = employees.iter().find(|e| format!("{} {}", e.get("First Name"), e.get("Last Name")).trim() == name) else {
+        return;
+    };
+    if let Ok(portal) = HrService::new(ctx.db.clone()).portal(ctx.company_id, employee, &period) {
+        let days: Vec<String> = portal.attendance.iter().filter(|(_, n)| *n > 0).map(|(s, n)| format!("{s} {n}")).collect();
+        state.slip_info.attendance = if days.is_empty() { "—".into() } else { days.join(", ") };
+        state.slip_info.loan = money(&portal.loan_balance.to_string());
+        state.slip_info.leave = portal.leave.first().map(|b| format!("Leave balance ({}): {} day(s)", b.leave_type, b.balance.normalize())).unwrap_or_default();
+    }
+}
+
 /// The payslip as a title and text lines in the chosen label set.
 pub fn payslip_lines(payroll: &Document, language: PayslipLanguage) -> (String, Vec<String>) {
+    let template = PayslipTemplate {
+        title: String::new(),
+        language: if language == PayslipLanguage::RomanUrdu { "ur".into() } else { "en".into() },
+        header: String::new(),
+        footer: String::new(),
+        company: false,
+        attendance: false,
+        loan: false,
+        leave: false,
+        structure: false,
+        signature: true,
+    };
+    payslip_lines_with(payroll, &template, &SlipInfo::default())
+}
+
+/// The payslip as the template shapes it: title, company name and header
+/// line on top, the optional summary lines, footer and signature lines.
+pub fn payslip_lines_with(payroll: &Document, t: &PayslipTemplate, info: &SlipInfo) -> (String, Vec<String>) {
+    let language = if t.language == "ur" { PayslipLanguage::RomanUrdu } else { PayslipLanguage::English };
     let l: PayslipLabels = language.labels();
     let allowances: Decimal = [
         "House Allowance",
@@ -989,9 +1165,30 @@ pub fn payslip_lines(payroll: &Document, language: PayslipLanguage) -> (String, 
     .iter()
     .map(|f| payroll.get(f).parse::<Decimal>().unwrap_or_default())
     .sum();
-    let lines = vec![
+    let mut lines: Vec<String> = Vec::new();
+    if t.company && !info.company.is_empty() {
+        lines.push(info.company.clone());
+    }
+    if !t.header.trim().is_empty() {
+        lines.push(t.header.trim().to_string());
+    }
+    lines.extend([
         format!("{}: {}", l.employee, payroll.get("Employee Name")),
         format!("{}: {}", l.month, payroll.get("Period")),
+    ]);
+    if t.attendance && !info.attendance.is_empty() {
+        lines.push(format!("Attendance: {}", info.attendance));
+    }
+    if t.loan && !info.loan.is_empty() {
+        lines.push(format!("Loan balance: {}", info.loan));
+    }
+    if t.leave && !info.leave.is_empty() {
+        lines.push(info.leave.clone());
+    }
+    if t.structure && !info.structure.is_empty() {
+        lines.push(format!("Salary structure: {}", info.structure));
+    }
+    lines.extend([
         String::new(),
         l.earnings.to_string(),
         format!("  {:<22}{:>12}", l.basic, money(payroll.get("Basic Salary"))),
@@ -1004,10 +1201,17 @@ pub fn payslip_lines(payroll: &Document, language: PayslipLanguage) -> (String, 
         format!("  {:<22}{:>12}", l.deductions, money(payroll.get("Total Deductions"))),
         String::new(),
         format!("{:<24}{:>12}", l.net, money(payroll.get("Net Pay"))),
-        String::new(),
-        format!("{}: ______________________", l.signature),
-    ];
-    (l.title.to_string(), lines)
+    ]);
+    if t.signature {
+        lines.push(String::new());
+        lines.push(format!("{}: ______________________", l.signature));
+    }
+    if !t.footer.trim().is_empty() {
+        lines.push(String::new());
+        lines.push(t.footer.trim().to_string());
+    }
+    let title = if t.title.trim().is_empty() { l.title.to_string() } else { t.title.trim().to_string() };
+    (title, lines)
 }
 
 /// Whether a record's date (`YYYY-MM-DD` or a `YYYY-MM` month) falls in the
@@ -1188,33 +1392,113 @@ fn biometric(state: &State, theme: Theme) -> Element<'_, Message> {
     .width(Length::Fill)
     .style(panels::card(theme, states::RADIUS_LG));
     let gutter = iced::Padding { top: 0.0, right: spacing::page_gutter(), bottom: 0.0, left: spacing::page_gutter() };
-    column![
+    scrollable(column![
         container(note).padding(gutter),
-        master_list_view::view_embedded(&state.list, theme).map(Message::List),
+        master_list_view::view_inline(&state.list, theme).map(Message::List),
         container(card_blocks::card(theme, "Import punches", "One punch per line: code, YYYY-MM-DD HH:MM. Example: 3, 2026-11-25 08:57", importer)).padding(gutter),
-        container(row![Space::with_width(Length::Fill), list_page::tool_button(theme, "Import and update attendance", Message::ImportPunches)]).padding(gutter),
+        container(row![Space::with_width(Length::Fill), list_page::step_button(theme, "Import and update attendance", true, Some(Message::ImportPunches)), list_page::step_button(theme, "Simulate device sync (demo)", false, Some(Message::SimulateSync))].spacing(spacing::SPACE_8)).padding(gutter),
+        container(punch_table(state, theme)).padding(gutter),
     ]
-    .spacing(spacing::SPACE_16)
+    .spacing(spacing::SPACE_16))
+    .height(Length::Fill)
     .into()
+}
+
+/// `Recent punches`: the newest stored punches, with the result as a pill.
+fn punch_table(state: &State, theme: Theme) -> Element<'_, Message> {
+    use card_blocks::{Cell, Col};
+    let cols = ["Time", "Device", "Code", "Employee", "Result"].iter().map(|label| Col::new(label, 1, false)).collect();
+    let rows = state
+        .punches
+        .iter()
+        .map(|p| {
+            vec![
+                Cell::Text(p.at.clone()),
+                Cell::Text(p.device.clone()),
+                Cell::Text(p.code.clone()),
+                Cell::Text(if p.employee.is_empty() { "—".to_string() } else { p.employee.clone() }),
+                Cell::Tag(p.result.clone(), if p.result == "Matched" { BadgeTone::Positive } else { BadgeTone::Warning }),
+            ]
+        })
+        .collect();
+    card_blocks::table(
+        theme,
+        card_blocks::Table { title: "Recent punches".into(), sub: String::new(), buttons: Vec::new(), cols, rows, foot: Vec::new(), empty: "No punches imported yet.".into() },
+    )
 }
 
 fn payroll(state: &State, theme: Theme) -> Element<'_, Message> {
     let gutter = iced::Padding { top: 0.0, right: spacing::page_gutter(), bottom: 0.0, left: spacing::page_gutter() };
-    let controls = row![
-        container(list_page::tool_button(theme, "Generate this month's payroll", Message::GeneratePayroll)).width(Length::FillPortion(1)),
-        card_blocks::check_field(theme, "Post to accounts automatically when approved".into(), state.auto_post, Message::ToggleAutoPost),
-    ]
-    .spacing(spacing::SPACE_16)
-    .align_y(Alignment::End);
-    let run = card_blocks::card(
+    let run = &state.run;
+    let month = hr_pages::input(theme, "YYYY-MM", &state.month, Message::Month);
+    let status = container(text(run.status.clone()).size(typography::form_input()).color(theme.text_primary()))
+        .padding([spacing::SPACE_10, spacing::SPACE_12])
+        .width(Length::Fill)
+        .style(panels::card(theme, states::RADIUS_MD));
+    let controls = card_blocks::grid(
+        vec![
+            (1, card_blocks::field(theme, "Month", month, 1)),
+            (1, card_blocks::field(theme, "Run status", status.into(), 1)),
+            (1, container(list_page::tool_button(theme, "Generate this month's payroll", Message::GeneratePayroll)).into()),
+            (1, card_blocks::check_field(theme, "Post to accounts automatically when approved".into(), state.auto_post, Message::ToggleAutoPost)),
+        ],
+        4,
+    );
+    let card = card_blocks::card(
         theme,
         "Payroll run",
         "Paid days are working days (Monday to Saturday) minus absent days and half days. Leave is paid. Only approved bonus, overtime and deductions are included. Loan and advance instalments, tax and deduction rules are added automatically.",
-        controls.into(),
+        controls,
     );
-    column![container(run).padding(gutter), workflow_view::view(&state.workflow, theme).map(Message::Workflow)]
-        .spacing(spacing::SPACE_16)
-        .into()
+    let (mut people, mut gross, mut net) = (0usize, Decimal::ZERO, Decimal::ZERO);
+    for d in state.workflow.docs.iter().filter(|d| d.get("Period") == state.month) {
+        people += 1;
+        gross += d.get("Gross Salary").parse::<Decimal>().unwrap_or_default();
+        net += d.get("Net Pay").parse::<Decimal>().unwrap_or_default();
+    }
+    let steps = row(RunAction::ALL.iter().map(|a| {
+        let primary = matches!(a, RunAction::Submit | RunAction::Approve | RunAction::Pay);
+        list_page::step_button(theme, a.label(), primary, run.can(*a).then_some(Message::RunStep(*a)))
+    }))
+    .spacing(spacing::SPACE_8);
+    let acts = row![
+        text(format!("{people} employees · Gross {} · Net {}", labels::currency("Rs", gross), labels::currency("Rs", net)))
+            .size(typography::emphasis())
+            .font(fonts::SEMIBOLD)
+            .color(theme.text_primary()),
+        Space::with_width(Length::Fill),
+        steps,
+    ]
+    .align_y(Alignment::Center);
+    let step_lines = vec![
+        ("Step 1", "Submit for approval (HR)".to_string()),
+        ("Step 2", format!("Approve (finance){}", if state.auto_post { " – posts automatically" } else { "" })),
+        ("Step 3", if state.auto_post { "Posted to accounts" } else { "Post to accounts" }.to_string()),
+        ("Step 4", "Mark as paid".to_string()),
+    ];
+    let history = run.history();
+    let history_sub = if history.is_empty() { "Nothing has been posted yet." } else { "Each step is dated here." };
+    let history_items: Vec<(&str, String)> = if history.is_empty() { vec![("Status", run.status.clone())] } else { history };
+    let cards = row![
+        container(card_blocks::kv_grid_card(theme, "Approval steps", &format!("Current status: {}", run.status), step_lines)).width(Length::FillPortion(1)),
+        container(card_blocks::kv_grid_card(theme, "Run history", history_sub, history_items)).width(Length::FillPortion(1)),
+    ]
+    .spacing(spacing::SPACE_16)
+    .align_y(Alignment::Start);
+    if state.workflow.mode != workflow_view::Mode::List {
+        return workflow_view::view(&state.workflow, theme).map(Message::Workflow);
+    }
+    scrollable(
+        column![
+            container(card).padding(gutter),
+            container(acts).padding(gutter),
+            container(cards).padding(gutter),
+            workflow_view::view_inline(&state.workflow, theme).map(Message::Workflow),
+        ]
+        .spacing(spacing::SPACE_16),
+    )
+    .height(Length::Fill)
+    .into()
 }
 
 fn payslips(state: &State, theme: Theme) -> Element<'_, Message> {
@@ -1230,20 +1514,36 @@ fn payslips(state: &State, theme: Theme) -> Element<'_, Message> {
     let selected = state.payslip.and_then(|i| options.get(i).cloned());
     let for_pick = options.clone();
     let picker = dropdown::form_select(theme, options, selected, move |choice| Message::Payslip(for_pick.iter().position(|o| *o == choice).unwrap_or(0)));
+    let t = &state.template;
     let languages: Vec<String> = [PayslipLanguage::English, PayslipLanguage::RomanUrdu].iter().map(|l| l.label().to_string()).collect();
-    let language = dropdown::form_select(theme, languages, Some(state.language.label().to_string()), |label| {
-        Message::Language(if label == PayslipLanguage::RomanUrdu.label() { PayslipLanguage::RomanUrdu } else { PayslipLanguage::English })
+    let language = dropdown::form_select(theme, languages, Some(if t.language == "ur" { PayslipLanguage::RomanUrdu } else { PayslipLanguage::English }.label().to_string()), |label| {
+        Message::TplLanguage(if label == PayslipLanguage::RomanUrdu.label() { PayslipLanguage::RomanUrdu } else { PayslipLanguage::English })
     });
+    let flag = |label: &str, on: bool, f: TplFlag| (1, card_blocks::check_field(theme, label.to_string(), on, Message::TplFlag(f)));
     let template = card_blocks::card(
         theme,
         "Payslip template",
         "Choose what appears on every payslip. The preview below updates at once.",
-        card_blocks::grid(vec![(1, card_blocks::field(theme, "Language", language.into(), 1))], 4),
+        card_blocks::grid(
+            vec![
+                (1, card_blocks::field(theme, "Title", hr_pages::input(theme, "", &t.title, Message::TplTitle), 1)),
+                (1, card_blocks::field(theme, "Language", language.into(), 1)),
+                (4, card_blocks::field(theme, "Header line (optional)", hr_pages::input(theme, "", &t.header, Message::TplHeader), 1)),
+                (4, card_blocks::field(theme, "Footer text", hr_pages::input(theme, "", &t.footer, Message::TplFooter), 1)),
+                flag("Show company name", t.company, TplFlag::Company),
+                flag("Show attendance summary", t.attendance, TplFlag::Attendance),
+                flag("Show loan balance", t.loan, TplFlag::Loan),
+                flag("Show leave balance", t.leave, TplFlag::Leave),
+                flag("Show salary structure name", t.structure, TplFlag::Structure),
+                flag("Show signature lines", t.signature, TplFlag::Signature),
+            ],
+            4,
+        ),
     );
     let preview = card_blocks::card(theme, "Preview", "", card_blocks::grid(vec![(1, card_blocks::field(theme, "Employee and month", picker.into(), 1))], 4));
     let mut page = column![template, preview].spacing(spacing::SPACE_16);
     if let Some(payroll) = state.payslip.and_then(|i| state.payrolls.get(i)) {
-        let (title, lines) = payslip_lines(payroll, state.language);
+        let (title, lines) = payslip_lines_with(payroll, &state.template, &state.slip_info);
         page = page.push(
             row![
                 text(format!("{} · {}", payroll.get("Employee Name"), payroll.get("Period"))).size(typography::label()).font(fonts::SEMIBOLD).color(theme.text_primary()),
@@ -1361,6 +1661,132 @@ mod tests {
         let file = ctx.export_path("payslip-Hira_Malik-2026-11.pdf");
         assert!(std::fs::read(&file).unwrap().starts_with(b"%PDF"));
         let _ = std::fs::remove_file(file);
+    }
+
+    fn page_of(state: &mut State, ctx: &Ctx, group: usize, page: usize) {
+        update(state, Message::Group(group), ctx);
+        update(state, Message::Page(page), ctx);
+    }
+
+    /// The first employee a company gets is EMP-1001 (code 1001).
+    fn add_employee(ctx: &Ctx, first: &str) {
+        let mut emp = Document::new(1, Kind::Employee);
+        emp.set("First Name", first);
+        emp.set("Last Name", "Malik");
+        emp.set("Hire Date", "2020-01-01");
+        emp.set("Basic Salary / Hourly Rate", "40000");
+        DocumentService::new(ctx.db.clone()).save(&emp).unwrap();
+    }
+
+    #[test]
+    fn simulate_sync_and_import_fill_the_recent_punches_table_and_it_builds() {
+        let ctx = ctx();
+        add_employee(&ctx, "Hira");
+        let mut device = MasterRecord::new(1, ListKind::BiometricDevices);
+        device.name = "Main gate".into();
+        MasterListRepository::new(ctx.db.clone()).save(&device).unwrap();
+        let mut state = load(&ctx);
+        page_of(&mut state, &ctx, 1, 3);
+        assert_eq!(current_page(&state), Page::Biometric);
+        assert!(state.punches.is_empty());
+        for theme in [Theme::Light, Theme::Dark] {
+            let _: Element<'_, Message> = view(&state, theme);
+        }
+        update(&mut state, Message::PunchText(iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(std::sync::Arc::new("1001, 2026-11-25 08:57\n9, 2026-11-25 09:00".to_string())))), &ctx);
+        update(&mut state, Message::ImportPunches, &ctx);
+        assert_eq!(state.punches.len(), 2);
+        assert_eq!(state.punches[0].result, "Unknown code");
+        assert_eq!(state.punches[1].employee, "Hira Malik");
+        assert!(state.punch_text.text().trim().is_empty(), "the log is cleared after an import");
+        update(&mut state, Message::SimulateSync, &ctx);
+        let sunday = chrono::Datelike::weekday(&chrono::Local::now().date_naive()) == chrono::Weekday::Sun;
+        assert_eq!(state.punches.len(), if sunday { 2 } else { 4 });
+        for theme in [Theme::Light, Theme::Dark] {
+            let _: Element<'_, Message> = view(&state, theme);
+        }
+    }
+
+    #[test]
+    fn the_payroll_run_steps_show_in_order_and_the_page_builds_for_each_status() {
+        let ctx = ctx();
+        let mut state = load(&ctx);
+        page_of(&mut state, &ctx, 4, 0);
+        assert_eq!(current_page(&state), Page::Payroll);
+        update(&mut state, Message::Month("2026-11".into()), &ctx);
+        assert_eq!(state.run.status, "Draft");
+        update(&mut state, Message::RunStep(RunAction::Approve), &ctx);
+        assert!(state.error.is_some(), "approve needs a submitted run");
+        for (action, status) in [
+            (RunAction::Submit, "Pending Approval"),
+            (RunAction::Approve, "Approved"),
+            (RunAction::Post, "Posted"),
+            (RunAction::Pay, "Paid"),
+        ] {
+            update(&mut state, Message::RunStep(action), &ctx);
+            assert_eq!(state.run.status, status);
+            for theme in [Theme::Light, Theme::Dark] {
+                let _: Element<'_, Message> = view(&state, theme);
+            }
+        }
+        update(&mut state, Message::Month("2026-12".into()), &ctx);
+        assert_eq!(state.run.status, "Draft", "each month has its own run");
+        update(&mut state, Message::Month("2026-11".into()), &ctx);
+        assert_eq!(state.run.status, "Paid", "and it is saved");
+        update(&mut state, Message::Month("nonsense".into()), &ctx);
+        update(&mut state, Message::RunStep(RunAction::Submit), &ctx);
+        assert_eq!(state.error.as_deref(), Some("Enter the month as YYYY-MM."));
+    }
+
+    #[test]
+    fn payslip_template_changes_are_saved_and_shape_the_payslip() {
+        let ctx = ctx();
+        let mut payroll = Document::new(1, Kind::Payroll);
+        payroll.set("Employee Name", "Hira Malik");
+        payroll.set("Period", "2026-11");
+        payroll.set("Net Pay", "74000");
+        let mut state = load(&ctx);
+        state.payrolls = vec![payroll.clone()];
+        update(&mut state, Message::TplTitle("Salary slip".into()), &ctx);
+        update(&mut state, Message::TplHeader("Head office".into()), &ctx);
+        update(&mut state, Message::TplFooter("Thank you".into()), &ctx);
+        update(&mut state, Message::TplFlag(TplFlag::Signature), &ctx);
+        update(&mut state, Message::TplLanguage(PayslipLanguage::RomanUrdu), &ctx);
+        let saved = HrAdminStore::new(ctx.db.clone()).template(1);
+        assert_eq!(saved, state.template);
+        assert!(!saved.signature && saved.language == "ur");
+        let info = SlipInfo { company: "Acme".into(), attendance: "Present 20".into(), loan: "0.00".into(), leave: "Leave balance: 4".into(), structure: "Sales".into() };
+        let (title, lines) = payslip_lines_with(&payroll, &saved, &info);
+        assert_eq!(title, "Salary slip");
+        assert_eq!(lines[0], "Acme");
+        assert_eq!(lines[1], "Head office");
+        assert!(lines.iter().any(|l| l == "Attendance: Present 20"));
+        assert!(!lines.iter().any(|l| l.starts_with("Salary structure")), "off by default");
+        assert!(!lines.iter().any(|l| l.contains("Dastakhat")), "signature lines are off");
+        assert_eq!(lines.last().unwrap(), "Thank you");
+        update(&mut state, Message::TplFlag(TplFlag::Company), &ctx);
+        update(&mut state, Message::TplFlag(TplFlag::Structure), &ctx);
+        let (_, lines) = payslip_lines_with(&payroll, &state.template, &info);
+        assert_eq!(lines[0], "Head office", "company name off");
+        assert!(lines.iter().any(|l| l == "Salary structure: Sales"));
+        // The page keeps the saved template when it is opened again and builds.
+        page_of(&mut state, &ctx, 4, 6);
+        assert_eq!(state.template, HrAdminStore::new(ctx.db.clone()).template(1));
+        for theme in [Theme::Light, Theme::Dark] {
+            let _: Element<'_, Message> = view(&state, theme);
+        }
+    }
+
+    #[test]
+    fn preview_in_the_attendance_editor_asks_the_shell_to_open_the_profile() {
+        let ctx = ctx();
+        add_employee(&ctx, "Hira");
+        let mut state = load(&ctx);
+        page_of(&mut state, &ctx, 1, 0);
+        update(&mut state, Message::AttOpen("Hira Malik".into()), &ctx);
+        assert!(state.att_employee.is_some());
+        update(&mut state, Message::PreviewProfile("Hira Malik".into()), &ctx);
+        assert_eq!(state.open_profile.as_deref(), Some("EMP-1001"));
+        assert!(state.att_employee.is_none(), "the editor closes");
     }
 
     #[test]

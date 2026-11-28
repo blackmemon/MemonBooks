@@ -2,6 +2,8 @@
 //! A4 pages, standard Courier font (no embedded font, so no Urdu script --
 //! payslips and statements use Latin text, as the guide's known limits say).
 
+use crate::backend::reports::logo::{Logo, LogoData};
+
 const LINES_PER_PAGE: usize = 56;
 const MAX_COLUMNS: usize = 92;
 
@@ -56,6 +58,8 @@ pub struct PageSpec {
     pub margins: [f32; 4],
     /// Text size in points.
     pub font_size: f32,
+    /// The template's logo, drawn at the top left of the first page.
+    pub logo: Option<Logo>,
 }
 
 /// Points in a millimetre.
@@ -80,7 +84,7 @@ impl PageSpec {
             _ => (595.0, 842.0),
         };
         let (width, height) = if landscape && !size.starts_with("Thermal") { (h, w) } else { (w, h) };
-        Self { width, height, watermark: None, margins: DEFAULT_MARGINS, font_size: DEFAULT_FONT_SIZE }
+        Self { width, height, watermark: None, margins: DEFAULT_MARGINS, font_size: DEFAULT_FONT_SIZE, logo: None }
     }
 
     /// The page's width and height in millimetres, as the designer shows them.
@@ -102,7 +106,15 @@ pub fn document_pdf(title: &str, lines: &[String], rects: &[Rect], spec: &PageSp
     all.extend_from_slice(lines);
     let [m_top, m_right, m_bottom, m_left] = spec.margins;
     let leading = (spec.font_size * 13.0 / DEFAULT_FONT_SIZE).max(6.0);
-    let per_page = (((spec.height - m_top - m_bottom) / leading).floor() as usize).clamp(3, LINES_PER_PAGE * 4);
+    // The logo sits above the text: its box is at most 36 pt high and a
+    // third of the printable width wide.
+    let logo_box = spec.logo.as_ref().map(|l| {
+        let ratio = l.width.max(1) as f32 / l.height.max(1) as f32;
+        let height = 36.0_f32.min((spec.width - m_left - m_right) / 3.0 / ratio);
+        (height * ratio, height)
+    });
+    let m_top_text = m_top + logo_box.map_or(0.0, |(_, h)| h + 8.0);
+    let per_page = (((spec.height - m_top_text - m_bottom) / leading).floor() as usize).clamp(3, LINES_PER_PAGE * 4);
     let columns = (((spec.width - m_left - m_right) / (spec.font_size * 0.6)).floor() as usize).clamp(10, MAX_COLUMNS * 3);
     let pages = paginate_with(&all, per_page, columns);
 
@@ -110,6 +122,21 @@ pub fn document_pdf(title: &str, lines: &[String], rects: &[Rect], spec: &PageSp
     objects.push("<< /Type /Catalog /Pages 2 0 R >>".into());
     objects.push(String::new()); // pages, filled below
     objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".into());
+    if let Some(logo) = &spec.logo {
+        // Hex-encoded so the file stays plain text.
+        let (colour, filter, bytes): (&str, &str, &[u8]) = match &logo.data {
+            LogoData::Jpeg { bytes, components } => (if *components == 1 { "/DeviceGray" } else { "/DeviceRGB" }, "[/ASCIIHexDecode /DCTDecode]", bytes),
+            LogoData::Rgb(rgb) => ("/DeviceRGB", "/ASCIIHexDecode", rgb),
+        };
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>() + ">";
+        objects.push(format!(
+            "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace {colour} /BitsPerComponent 8 /Filter {filter} /Length {} >>\nstream\n{hex}\nendstream",
+            logo.width,
+            logo.height,
+            hex.len()
+        ));
+    }
+    let xobjects = if spec.logo.is_some() { " /XObject << /Im1 4 0 R >>" } else { "" };
     let mut kids = Vec::new();
     for (page_index, page) in pages.iter().enumerate() {
         let body: String = page
@@ -117,7 +144,7 @@ pub fn document_pdf(title: &str, lines: &[String], rects: &[Rect], spec: &PageSp
             .map(|l| format!("({}) Tj T*", escape(l)))
             .collect::<Vec<_>>()
             .join(" ");
-        let top = spec.height - m_top;
+        let top = spec.height - m_top_text;
         let mut graphics = String::new();
         if let Some(word) = &spec.watermark {
             graphics.push_str(&format!(
@@ -126,6 +153,9 @@ pub fn document_pdf(title: &str, lines: &[String], rects: &[Rect], spec: &PageSp
                 spec.height * 0.32,
                 escape(word)
             ));
+        }
+        if let (0, Some((w, h))) = (page_index, logo_box) {
+            graphics.push_str(&format!("q {w:.1} 0 0 {h:.1} {m_left:.1} {:.1} cm /Im1 Do Q ", spec.height - m_top - h));
         }
         if page_index == 0 {
             for r in rects {
@@ -136,7 +166,7 @@ pub fn document_pdf(title: &str, lines: &[String], rects: &[Rect], spec: &PageSp
         objects.push(format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()));
         let content = objects.len();
         objects.push(format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.0} {:.0}] /Resources << /Font << /F1 3 0 R >> >> /Contents {content} 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.0} {:.0}] /Resources << /Font << /F1 3 0 R >>{xobjects} >> /Contents {content} 0 R >>",
             spec.width, spec.height
         ));
         kids.push(format!("{} 0 R", objects.len()));

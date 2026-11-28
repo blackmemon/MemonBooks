@@ -44,6 +44,10 @@ pub struct Props<M> {
 /// about 58 px wide (`.tlogo .brand .wm` with `max-width: 100%`).
 const TOP_NAV_WORDMARK_HEIGHT: f32 = 7.0;
 
+/// The search box on a phone: the artifact's `.srch` is 200 px beside the
+/// menu, "+" and icon buttons, and its text ends in an ellipsis.
+const PHONE_SEARCH_WIDTH: f32 = 200.0;
+
 /// Width of one 14 px character, on average (a little generous, so a label
 /// never breaks inside a word).
 const CHAR_WIDTH: f32 = 7.4;
@@ -83,7 +87,7 @@ pub fn view<'a, M: Clone + 'a>(theme: Theme, props: Props<M>) -> Element<'a, M> 
     // 540 px the New Invoice label and the rule beside it go.
     let narrow = props.window_width < 1024.0;
     let tiny = props.window_width < 540.0;
-    let mut bar = row![].spacing(spacing::SPACE_12).align_y(Alignment::Center);
+    let mut bar = row![].spacing(if tiny { spacing::SPACE_6 } else { spacing::SPACE_12 }).align_y(Alignment::Center);
     if let Some(on_menu) = props.on_menu {
         bar = bar.push(button_style::icon_tool(theme, icons::MENU, "Menu", on_menu, false));
     }
@@ -96,15 +100,13 @@ pub fn view<'a, M: Clone + 'a>(theme: Theme, props: Props<M>) -> Element<'a, M> 
                     .size(typography::label())
                     .color(theme.neutral_front()),
                 container(
-                    text(if tiny { "Search..." } else { "Search anything..." })
+                    text("Search anything…")
                         .size(typography::label())
                         .color(theme.neutral_front())
                         .wrapping(iced::widget::text::Wrapping::None),
                 )
                 .width(Length::Fill)
                 .clip(true),
-            ]
-            .push_maybe((!tiny).then(|| {
                 container(
                     text("⌘K")
                         .size(typography::micro())
@@ -112,20 +114,15 @@ pub fn view<'a, M: Clone + 'a>(theme: Theme, props: Props<M>) -> Element<'a, M> 
                         .color(theme.neutral_front()),
                 )
                 .padding([spacing::SPACE_1, spacing::SPACE_6])
-                .style(kbd(theme))
-            }))
+                .style(kbd(theme)),
+            ]
             .spacing(spacing::SPACE_8)
             .align_y(Alignment::Center),
         )
         .padding([spacing::SPACE_8, spacing::SPACE_12])
-        .width(if tiny { Length::Fill } else if narrow { Length::Fixed(spacing::SEARCH_WIDTH * 0.9) } else { Length::Fixed(search_width) })
+        .width(if tiny { Length::Fixed(PHONE_SEARCH_WIDTH) } else if narrow { Length::Fixed(spacing::SEARCH_WIDTH * 0.9) } else { Length::Fixed(search_width) })
         .style(button_style::outlined(theme, false))
         .on_press(props.on_search);
-    let search_button: Element<'a, M> = if tiny {
-        container(search_button).width(Length::Fill).max_width(288.0).into()
-    } else {
-        search_button.into()
-    };
     bar = bar.push(search_button);
     if !props.top_nav.is_empty() {
         // `.tnav` shares the bar's width with the right-hand buttons: its
@@ -650,6 +647,32 @@ mod tests {
 
     #[derive(Clone, Debug)]
     struct Msg;
+
+    #[test]
+    fn the_bar_builds_at_phone_tablet_and_desktop_widths() {
+        for theme in [Theme::Light, Theme::Dark] {
+            for width in [390.0, 900.0, 1440.0] {
+                let _: Element<'_, Msg> = view(
+                    theme,
+                    Props {
+                        user_name: "Administrator".into(),
+                        on_menu: Some(Msg),
+                        on_search: Msg,
+                        on_notifications: Msg,
+                        unread: 1,
+                        on_user: Msg,
+                        on_new_invoice: Msg,
+                        on_toggle_theme: Msg,
+                        on_customize: Msg,
+                        show_logo: false,
+                        top_nav: vec![],
+                        nav_width: 0.0,
+                        window_width: width,
+                    },
+                );
+            }
+        }
+    }
 
     #[test]
     fn the_bar_and_every_overlay_build_in_both_themes() {

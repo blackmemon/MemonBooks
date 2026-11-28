@@ -6,6 +6,7 @@ pub mod commands;
 pub mod document_service;
 pub mod expense_service;
 pub mod fixed_asset_service;
+pub mod hr_admin_store;
 pub mod hr_service;
 pub mod inventory_service;
 pub mod organization_service;

@@ -96,6 +96,9 @@ impl Cell {
 pub struct Row {
     pub cells: Vec<Cell>,
     pub primary_action_label: Option<String>,
+    /// More small buttons after the primary one in a flat table's action
+    /// slot (artifact `rowBtns`); they fire `view_flat_actions`' callback.
+    pub extra_actions: Vec<String>,
     pub highlighted: bool,
 }
 
@@ -104,8 +107,15 @@ impl Row {
         Self {
             cells,
             primary_action_label: None,
+            extra_actions: Vec::new(),
             highlighted: false,
         }
+    }
+
+    /// Adds buttons after the primary action (flat tables only).
+    pub fn with_extra_actions(mut self, labels: Vec<String>) -> Self {
+        self.extra_actions = labels;
+        self
     }
 
     /// Gives this row a visible primary-action button (e.g. "Switch to",
@@ -209,6 +219,36 @@ pub fn view_with_column_visibility<'a, Message: Clone + 'a>(
     )
 }
 
+/// [`view_flat`] whose rows may carry `Row::extra_actions`: `on_extra(row,
+/// n)` fires for the n-th extra button of a row.
+#[allow(clippy::too_many_arguments)]
+pub fn view_flat_actions<'a, Message: Clone + 'a>(
+    theme: Theme,
+    columns: Vec<ColumnDef<'a>>,
+    visible_columns: &[bool],
+    rows: Vec<Row>,
+    selected: Option<Vec<bool>>,
+    on_row_select: impl Fn(usize, bool) -> Message + Clone + 'a,
+    on_select_all: impl Fn(bool) -> Message + 'a,
+    on_row_action: impl Fn(usize) -> Message + Clone + 'a,
+    on_primary_action: impl Fn(usize) -> Message + Clone + 'a,
+    on_extra: impl Fn(usize, usize) -> Message + 'a,
+) -> Element<'a, Message> {
+    render_with(
+        theme,
+        columns,
+        visible_columns,
+        rows,
+        selected,
+        on_row_select,
+        on_select_all,
+        on_row_action,
+        on_primary_action,
+        true,
+        Some(std::rc::Rc::new(on_extra)),
+    )
+}
+
 /// [`view_with_column_visibility`] drawn flat, for a list page's table card
 /// (`list_page::card`): no card of its own, no inner scrolling -- the page
 /// scrolls and the table is as tall as its rows.
@@ -280,11 +320,43 @@ fn render<'a, Message: Clone + 'a>(
     on_primary_action: impl Fn(usize) -> Message + Clone + 'a,
     flat: bool,
 ) -> Element<'a, Message> {
+    render_with(theme, columns, visible_columns, rows, selected, on_row_select, on_select_all, on_row_action, on_primary_action, flat, None)
+}
+
+type ExtraAction<'a, Message> = std::rc::Rc<dyn Fn(usize, usize) -> Message + 'a>;
+
+/// Width of a flat table's action slot: its widest row of buttons.
+fn flat_action_width(rows: &[Row]) -> f32 {
+    let button = |label: &str| label.chars().count() as f32 * 7.0 + 2.0 * spacing::SPACE_12;
+    rows.iter()
+        .map(|r| {
+            let labels: Vec<&String> = r.primary_action_label.iter().chain(r.extra_actions.iter()).collect();
+            labels.iter().map(|l| button(l)).sum::<f32>() + spacing::SPACE_6 * labels.len().saturating_sub(1) as f32
+        })
+        .fold(FLAT_ACTION_WIDTH, f32::max)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_with<'a, Message: Clone + 'a>(
+    theme: Theme,
+    columns: Vec<ColumnDef<'a>>,
+    visible_columns: &[bool],
+    rows: Vec<Row>,
+    selected: Option<Vec<bool>>,
+    on_row_select: impl Fn(usize, bool) -> Message + Clone + 'a,
+    on_select_all: impl Fn(bool) -> Message + 'a,
+    on_row_action: impl Fn(usize) -> Message + Clone + 'a,
+    on_primary_action: impl Fn(usize) -> Message + Clone + 'a,
+    flat: bool,
+    on_extra: Option<ExtraAction<'a, Message>>,
+) -> Element<'a, Message> {
     // A flat list table keeps its columns' natural widths and scrolls
     // sideways where the window is narrow (`.tw` is `overflow-x: auto`).
-    let narrow = flat && crate::frontend::components::font_scale::window_width() < NARROW_WIDTH;
     let has_selection = selected.is_some();
     let flat_slot = flat && rows.iter().any(|r| r.primary_action_label.is_some());
+    let slot_width = flat_action_width(&rows);
+    // Several row buttons make the table wider than the page: it keeps its natural widths and scrolls.
+    let narrow = flat && (crate::frontend::components::font_scale::window_width() < NARROW_WIDTH || slot_width > FLAT_ACTION_WIDTH);
     let portions: f32 = columns
         .iter()
         .enumerate()
@@ -313,7 +385,7 @@ fn render<'a, Message: Clone + 'a>(
         let overhead = 2.0 * spacing::MD
             + spacing::MD * visible_count.saturating_sub(1) as f32
             + if has_selection { 24.0 + spacing::MD } else { 0.0 }
-            + if flat_slot { FLAT_ACTION_WIDTH + spacing::MD } else { 0.0 }
+            + if flat_slot { slot_width + spacing::MD } else { 0.0 }
             + fixed;
         let fit = (window - 2.0 * spacing::page_gutter() - 2.0 - overhead) / portions;
         if fit >= FIT_UNIT && fit < unit {
@@ -346,7 +418,7 @@ fn render<'a, Message: Clone + 'a>(
             + visible.iter().sum::<f32>()
             + spacing::MD * visible.len().saturating_sub(1) as f32
             + if has_selection { 24.0 + spacing::MD } else { 0.0 }
-            + if flat_slot { FLAT_ACTION_WIDTH + spacing::MD } else { 0.0 }
+            + if flat_slot { slot_width + spacing::MD } else { 0.0 }
     } else {
         0.0
     };
@@ -358,6 +430,7 @@ fn render<'a, Message: Clone + 'a>(
         on_select_all,
         !flat,
         flat_slot,
+        slot_width,
     );
     let body = build_body(
         theme,
@@ -370,6 +443,8 @@ fn render<'a, Message: Clone + 'a>(
         on_primary_action,
         !flat,
         flat_slot,
+        slot_width,
+        on_extra,
         // `.tb.dense td`: a list page's rows are 40 px.
         if flat { spacing::grown(DENSE_ROW_HEIGHT) } else { spacing::table_row_height() },
     );
@@ -481,6 +556,7 @@ pub fn frozen_header_row_width(
 // Must match the outer card's own radius (`states::RADIUS_LG`) -- see
 // `table_style::header_row`'s doc comment for why a mismatch (or an
 // unrounded header) visually flattens the card's top corners.
+#[allow(clippy::too_many_arguments)]
 fn build_header<'a, Message: Clone + 'a>(
     theme: Theme,
     columns: &[ColumnDef<'a>],
@@ -489,6 +565,7 @@ fn build_header<'a, Message: Clone + 'a>(
     on_select_all: impl Fn(bool) -> Message + 'a,
     bordered: bool,
     flat_slot: bool,
+    slot_width: f32,
 ) -> Element<'a, Message> {
     let is_visible = |index: usize| visible_columns.get(index).copied().unwrap_or(true);
     let mut header = row![]
@@ -555,7 +632,7 @@ fn build_header<'a, Message: Clone + 'a>(
         header = header.push(Space::with_width(Length::Fixed(PRIMARY_ACTION_WIDTH)));
         header = header.push(Space::with_width(Length::Fixed(32.0)));
     } else if flat_slot {
-        header = header.push(Space::with_width(Length::Fixed(FLAT_ACTION_WIDTH)));
+        header = header.push(Space::with_width(Length::Fixed(slot_width)));
     }
 
     // See the matching comment in `build_body`: a pushed `column_divider`
@@ -600,6 +677,8 @@ fn build_body<'a, Message: Clone + 'a>(
     on_primary_action: impl Fn(usize) -> Message + Clone + 'a,
     bordered: bool,
     flat_slot: bool,
+    slot_width: f32,
+    on_extra: Option<ExtraAction<'a, Message>>,
     row_height: f32,
 ) -> Element<'a, Message> {
     let show_checkbox = selected.is_some();
@@ -651,17 +730,26 @@ fn build_body<'a, Message: Clone + 'a>(
             );
         }
         if flat_slot {
-            let slot: Element<'a, Message> = match table_row.primary_action_label.clone() {
-                Some(label) => button(text(label).size(typography::caption()).font(fonts::MEDIUM))
+            let small = |label: String, press: Message| -> Element<'a, Message> {
+                button(text(label).size(typography::caption()).font(fonts::MEDIUM))
                     .style(button_style::outlined(theme, false))
                     .padding([spacing::SPACE_8, spacing::SPACE_12])
-                    .on_press(on_primary_action(row_index))
-                    .into(),
-                None => Space::with_width(Length::Shrink).into(),
+                    .on_press(press)
+                    .into()
             };
+            let mut buttons = row![].spacing(spacing::SPACE_6).align_y(Alignment::Center);
+            if let Some(label) = table_row.primary_action_label.clone() {
+                buttons = buttons.push(small(label, on_primary_action(row_index)));
+            }
+            if let Some(on_extra) = &on_extra {
+                for (n, label) in table_row.extra_actions.iter().enumerate() {
+                    buttons = buttons.push(small(label.clone(), on_extra(row_index, n)));
+                }
+            }
+            let slot: Element<'a, Message> = buttons.into();
             cells_row = cells_row.push(
                 container(slot)
-                    .width(Length::Fixed(FLAT_ACTION_WIDTH))
+                    .width(Length::Fixed(slot_width))
                     .align_x(iced::alignment::Horizontal::Right),
             );
         }

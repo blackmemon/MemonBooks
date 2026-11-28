@@ -19,6 +19,7 @@ use crate::backend::core::errors::{AppError, AppResult};
 use crate::backend::master_lists::{ListKind, MasterListRepository, MasterRecord};
 use crate::backend::reports::barcode;
 use crate::backend::reports::document_print::{self, PageSetup, PrintOptions};
+use crate::backend::reports::logo;
 use crate::backend::transactions::documents::{Document, Kind};
 use crate::database::database::{Database, Migration};
 
@@ -243,6 +244,7 @@ impl Template {
             terms: self.get("terms").to_string(),
             signatures: self.flag("sig.on").then(|| (self.get("sig.left").to_string(), self.get("sig.right").to_string())),
             extra_lines: Vec::new(),
+            logo: None,
         }
     }
 
@@ -252,6 +254,9 @@ impl Template {
         let mut options = self.options();
         if let Some(doc) = doc {
             options.extra_lines = custom_fields(self, doc).into_iter().map(|(k, v)| format!("{k}: {v}")).collect();
+        }
+        if self.flag("hdr.logo") {
+            options.logo = logo::load(self.get("hdr.logoImg"));
         }
         options
     }
@@ -1050,6 +1055,8 @@ pub struct Preview {
     pub bars: Vec<(u32, u32)>,
     pub bar_modules: u32,
     pub number: String,
+    /// The stored logo image, when the logo is shown and has one.
+    pub logo_image: String,
 }
 
 /// The content of `doc` printed with `t`.
@@ -1065,6 +1072,7 @@ pub fn preview(t: &Template, doc: &Document) -> Preview {
         },
         company: t.get("hdr.company").to_string(),
         number: doc.number.clone(),
+        logo_image: if t.flag("hdr.logo") { t.get("hdr.logoImg").to_string() } else { String::new() },
         ..Preview::default()
     };
     p.lines = t.get("hdr.lines").lines().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect();

@@ -2276,5 +2276,31 @@ fn seed_workflow_documents(db: &memonbooks::database::database::Database, compan
             let _ = repo.save(&record);
         }
     }
+    // HR Admin: biometric devices with stored punches, this month's payroll and its run status.
+    {
+        use memonbooks::backend::master_lists::{ListKind, MasterListRepository, MasterRecord};
+        use memonbooks::backend::services::hr_admin_store::{HrAdminStore, RunAction};
+        use memonbooks::backend::services::hr_service::HrService;
+        let repo = MasterListRepository::new(db.clone());
+        for (name, kind, place, ip) in [("Main gate scanner", "Fingerprint", "Head office", "192.168.1.50"), ("Warehouse face reader", "Face", "Warehouse", "192.168.1.51")] {
+            let mut device = MasterRecord::new(company_id, ListKind::BiometricDevices);
+            device.name = name.to_string();
+            device.values = vec![kind.into(), place.into(), ip.into()];
+            let _ = repo.save(&device);
+        }
+        let hr = HrService::new(db.clone());
+        let docs = DocumentService::new(db.clone());
+        let employees = docs.list(company_id, Kind::Employee).unwrap_or_default();
+        let codes: Vec<u32> = employees.iter().filter_map(|e| memonbooks::backend::master_lists::hr_rules::employee_code(&e.number)).collect();
+        let day = Utc::now().date_naive() - chrono::Days::new(12);
+        let mut log = memonbooks::backend::services::hr_admin_store::simulated_log(&codes, day);
+        log.push_str(&format!("9999, {day} 09:05\n"));
+        let _ = hr.sync_punches(company_id, "Main gate scanner", &log);
+        let _ = hr.simulate_sync(company_id, "Warehouse face reader", Utc::now().date_naive());
+        let period = Utc::now().format("%Y-%m").to_string();
+        let ids: Vec<i64> = employees.iter().filter_map(|e| e.id).collect();
+        let _ = docs.generate_payroll(company_id, &period, &ids);
+        let _ = HrAdminStore::new(db.clone()).step(company_id, &period, RunAction::Submit, "Admin", Utc::now().date_naive());
+    }
     println!("Workflow documents and employees: {made}");
 }

@@ -848,7 +848,18 @@ impl MemonBooks {
             }
             Message::Setup(setup_lists_view::Message::Copy(_)) => {}
             Message::Setup(inner) => setup_lists_view::update(&mut self.setup, inner, &self.ctx),
-            Message::HrAdmin(inner) => hr_admin_view::update(&mut self.hr_admin, inner, &self.ctx),
+            Message::HrAdmin(inner) => {
+                hr_admin_view::update(&mut self.hr_admin, inner, &self.ctx);
+                // Preview in the attendance editor opens the employee's profile.
+                if let Some(number) = self.hr_admin.open_profile.take() {
+                    self.close_overlays();
+                    self.route = Route::Employees;
+                    self.load_route(Route::Employees);
+                    if let Some(index) = self.workflow.docs.iter().position(|d| d.number == number) {
+                        workflow_view::update(&mut self.workflow, workflow_view::Message::Open(index), &self.ctx);
+                    }
+                }
+            }
             Message::SettingsTab(tab) => {
                 self.settings_tab = tab;
                 let panes = self.settings_panes();

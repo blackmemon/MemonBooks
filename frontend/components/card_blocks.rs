@@ -207,7 +207,7 @@ pub fn table<'a, M: Clone + 'a>(theme: Theme, t: Table<M>) -> Element<'a, M> {
                 .style(button_style::bare(theme))
                 .on_press(m)
                 .into(),
-                Cell::Tag(v, tone) => badges::status_pill(theme, v, tone),
+                Cell::Tag(v, tone) => badges::status_pill_sm(theme, v, tone),
                 Cell::Button(v, m) => button(text(v).size(typography::caption()).font(fonts::MEDIUM).wrapping(iced::widget::text::Wrapping::None))
                     .padding([spacing::SPACE_6, spacing::SPACE_10])
                     .style(button_style::outlined(theme, false))
@@ -249,6 +249,24 @@ pub fn kv_card<'a, M: 'a>(theme: Theme, title: &str, items: Vec<(&str, String)>)
         );
     }
     card(theme, title, "", list.into())
+}
+
+/// `isKV` with a sub line, laid out in two columns (`.s6` cards).
+pub fn kv_grid_card<'a, M: 'a>(theme: Theme, title: &str, sub: &str, items: Vec<(&str, String)>) -> Element<'a, M> {
+    let cells = items
+        .into_iter()
+        .map(|(k, v)| {
+            let cell: Element<'a, M> = column![
+                labels::muted(theme, k.to_string(), typography::caption()),
+                text(v).size(typography::label()).font(fonts::MEDIUM).color(theme.text_primary()),
+            ]
+            .spacing(spacing::SPACE_2)
+            .width(Length::Fill)
+            .into();
+            (1, cell)
+        })
+        .collect();
+    card(theme, title, sub, grid(cells, 2))
 }
 
 /// `isItems`: rows of a title and sub line with a value at the right, or

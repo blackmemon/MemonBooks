@@ -71,6 +71,8 @@ pub struct State {
     pub draft: Option<Document>,
     /// The draft's Notes, edited in a multi-line box (kept equal to the field).
     pub notes: Editor,
+    /// The open date box of the form and its month.
+    pub date_picker: crate::frontend::components::datepicker::State,
     /// `0` is "All"; `n` is the n-th status of the kind.
     pub tab: usize,
     pub search: String,
@@ -133,6 +135,13 @@ pub enum Message {
     Open(usize),
     Back,
     Field(String, String),
+    /// The Number box of the form.
+    Number(String),
+    /// A date box's calendar icon: open or close its month grid.
+    DatePicker(String),
+    DatePickerShift(i32),
+    /// A day (or Clear) chosen in a date box's grid.
+    DatePick(String, Option<chrono::NaiveDate>),
     /// An edit in the Notes box.
     NotesEdit(iced::widget::text_editor::Action),
     Line(usize, String, String),
@@ -243,6 +252,7 @@ impl State {
             mode: Mode::List,
             draft: None,
             notes: Editor::default(),
+            date_picker: Default::default(),
             tab: 0,
             search: String::new(),
             links: Links::default(),
@@ -635,8 +645,12 @@ fn update_inner(state: &mut State, message: Message, ctx: &Ctx) {
             if state.kind == Kind::JournalVoucher {
                 draft.lines.push(blank_line(state.kind));
             }
+            if draft.kind.is_document() {
+                draft.number = service.next_number(ctx.company_id, draft.kind);
+            }
             state.draft = Some(draft);
             state.mode = Mode::Form;
+            state.date_picker.close();
             load_profile_extras(state, ctx);
         }
         Message::Edit(index) => {
@@ -936,6 +950,7 @@ fn update_inner(state: &mut State, message: Message, ctx: &Ctx) {
             state.mode = Mode::List;
             state.draft = None;
             state.drawer = None;
+            state.date_picker.close();
             state.preview_menu = false;
             state.templates_open = false;
             state.save_template_open = false;
@@ -943,6 +958,26 @@ fn update_inner(state: &mut State, message: Message, ctx: &Ctx) {
         Message::Field(name, value) => {
             if let Some(draft) = &mut state.draft {
                 draft.set(&name, value);
+                let _ = draft.recalculate();
+            }
+        }
+        Message::Number(value) => {
+            if let Some(draft) = &mut state.draft {
+                draft.number = value;
+            }
+        }
+        Message::DatePicker(name) => {
+            if let Some(draft) = &state.draft {
+                let slot = date_slot(draft.kind, &name);
+                let current = draft.get(&name).to_string();
+                state.date_picker.toggle(slot, &current);
+            }
+        }
+        Message::DatePickerShift(delta) => state.date_picker.shift(delta),
+        Message::DatePick(name, date) => {
+            state.date_picker.close();
+            if let Some(draft) = &mut state.draft {
+                draft.set(&name, crate::frontend::components::datepicker::text_of(date));
                 let _ = draft.recalculate();
             }
         }
@@ -1057,6 +1092,9 @@ fn update_inner(state: &mut State, message: Message, ctx: &Ctx) {
                 draft.fields = template.fields;
                 draft.lines = template.lines;
                 let _ = draft.recalculate();
+                if draft.kind.is_document() {
+                    draft.number = service.next_number(ctx.company_id, draft.kind);
+                }
                 state.draft = Some(draft);
                 state.mode = Mode::Form;
                 state.templates_open = false;
@@ -1114,6 +1152,11 @@ fn save(state: &mut State, service: &DocumentService, ctx: &Ctx) {
     let Some(draft) = state.draft.clone() else {
         return;
     };
+    if draft.kind.is_document() && draft.number.trim().is_empty() {
+        state.error = Some("Enter a document number.".to_string());
+        return;
+    }
+    state.date_picker.close();
     match service.save(&draft) {
         Ok(saved) => {
             state.message = Some(format!("{} {} saved as {}.", saved.kind.label(), saved.number, saved.status));
@@ -1398,9 +1441,19 @@ fn load_preview(doc: &Document, kind: Kind, ctx: &Ctx) -> PreviewData {
 
 pub fn view(state: &State, theme: Theme) -> Element<'_, Message> {
     match state.mode {
-        Mode::List => list_view(state, theme),
+        Mode::List => list_view(state, theme, false),
         Mode::Form => form_view(state, theme),
         Mode::Preview => preview_view(state, theme),
+    }
+}
+
+/// The list without its own scroll area, for a page that stacks it under
+/// other cards inside one scrolling page (HR Admin, Payroll). Other modes
+/// are the normal full-page views.
+pub fn view_inline(state: &State, theme: Theme) -> Element<'_, Message> {
+    match state.mode {
+        Mode::List => list_view(state, theme, true),
+        _ => view(state, theme),
     }
 }
 
@@ -1416,7 +1469,7 @@ fn banner<'a>(state: &'a State, theme: Theme) -> Element<'a, Message> {
     notes.into()
 }
 
-fn list_view(state: &State, theme: Theme) -> Element<'_, Message> {
+fn list_view(state: &State, theme: Theme, inline: bool) -> Element<'_, Message> {
     if state.kind == Kind::Employee {
         return employees_list(state, theme);
     }
@@ -1556,13 +1609,14 @@ fn list_view(state: &State, theme: Theme) -> Element<'_, Message> {
         content = content.push(banner(state, theme));
     }
     content = content.push(body);
-    scrollable(
-        container(column![list_page::title_block(theme, &state.title, &state.description), content].width(Length::Fill))
-            .padding(page_padding())
-            .width(Length::Fill),
-    )
-    .height(Length::Fill)
-    .into()
+    let page = container(column![list_page::title_block(theme, &state.title, &state.description), content].width(Length::Fill))
+        .padding(page_padding())
+        .width(Length::Fill);
+    if inline {
+        page.into()
+    } else {
+        scrollable(page).height(Length::Fill).into()
+    }
 }
 
 // -------------------------------------------------- drawer and dialogs --
@@ -1778,7 +1832,7 @@ fn details_drawer<'a>(state: &'a State, d: &'a Document, theme: Theme) -> Elemen
 
 fn preview_view(state: &State, theme: Theme) -> Element<'_, Message> {
     let Some(d) = &state.draft else {
-        return list_view(state, theme);
+        return list_view(state, theme, false);
     };
     let data = &state.preview_data;
     let index = state.docs.iter().position(|x| x.id == d.id).unwrap_or_default();
@@ -2117,7 +2171,7 @@ fn form_cell<'a>(theme: Theme, label: &str, required: bool, input: Element<'a, M
 
 fn form_view<'a>(state: &'a State, theme: Theme) -> Element<'a, Message> {
     let Some(draft) = &state.draft else {
-        return list_view(state, theme);
+        return list_view(state, theme, false);
     };
     if draft.kind == Kind::Employee {
         return employee_form_view(state, theme);
@@ -2184,7 +2238,7 @@ fn form_view<'a>(state: &'a State, theme: Theme) -> Element<'a, Message> {
     );
     let mut status_cell = Some(status_cell);
     let mut items: Vec<(Element<'a, Message>, u16)> = vec![(
-        cell("Number", true, plain_value(if draft.number.is_empty() { next_number(state) } else { draft.number.clone() })),
+        cell("Number", true, number_input(theme, draft, locked, state)),
         1,
     )];
     // Company and Branch follow Status on a document (the artifact's `F.push`).
@@ -2231,7 +2285,7 @@ fn form_view<'a>(state: &'a State, theme: Theme) -> Element<'a, Message> {
             continue;
         }
         let input = input_for(state, theme, field, draft.get(field), locked, move |v| Message::Field(field.to_string(), v));
-        items.push((cell(form_label(draft.kind, field), required_field(draft.kind, field), input), if wide_field(field) { 2 } else { 1 }));
+        items.push((cell(form_label(draft.kind, field), required_field(draft.kind, field), input), if wide_field(field) || picker_open(state, field) { 2 } else { 1 }));
         if matches!(field, "Customer" | "Vendor") || (!is_trade(draft.kind) && field == "Date") {
             after_party(&mut items);
         }
@@ -2252,7 +2306,7 @@ fn form_view<'a>(state: &'a State, theme: Theme) -> Element<'a, Message> {
             continue;
         }
         let input = input_for(state, theme, field, draft.get(field), locked, move |v| Message::Field(field.to_string(), v));
-        items.push((cell(form_label(draft.kind, field), false, input), if wide_field(field) { 2 } else { 1 }));
+        items.push((cell(form_label(draft.kind, field), false, input), if wide_field(field) || picker_open(state, field) { 2 } else { 1 }));
     }
     if draft.kind.is_document() {
         items.push((cell("Attachments", false, attachments_field(theme, draft, locked)), 1));
@@ -2681,7 +2735,7 @@ const PROFILE_SECTIONS: [&[(&str, &[&str])]; 7] = [
 
 fn employee_form_view<'a>(state: &'a State, theme: Theme) -> Element<'a, Message> {
     let Some(draft) = &state.draft else {
-        return list_view(state, theme);
+        return list_view(state, theme, false);
     };
     let name = employee_name(draft);
     let index = state.docs.iter().position(|d| d.id == draft.id).unwrap_or(usize::MAX);
@@ -2939,10 +2993,23 @@ fn input_for<'a>(
         .width(Length::Fill)
         .into();
     }
-    text_input(
-        if date_field(field) { "YYYY-MM-DD" } else { "" },
-        value,
-    )
+    if date_field(field) {
+        let name = field.to_string();
+        let slot = date_slot(state.kind, field);
+        let open = state.date_picker.open == Some(slot);
+        let mut body = column![crate::frontend::components::datepicker::field(theme, value, open, Message::DatePicker(name.clone()))].spacing(spacing::SPACE_6);
+        if open {
+            body = body.push(crate::frontend::components::datepicker::panel(
+                theme,
+                state.date_picker,
+                crate::frontend::components::calendar::parse(value),
+                Message::DatePickerShift,
+                move |d| Message::DatePick(name.clone(), d),
+            ));
+        }
+        return body.into();
+    }
+    text_input("", value)
     .on_input(on_change)
     .style(inputs::text(theme))
     .size(typography::form_input())
@@ -2950,6 +3017,31 @@ fn input_for<'a>(
     .padding([spacing::SPACE_10, spacing::SPACE_12])
     .width(Length::Fill)
     .into()
+}
+
+/// Whether `field`'s calendar is open (its box then spans two columns so the grid fits).
+fn picker_open(state: &State, field: &str) -> bool {
+    date_field(field) && state.date_picker.open == Some(date_slot(state.kind, field))
+}
+
+/// Which date box of a kind's form a field is (the picker keeps one open at a time).
+fn date_slot(kind: Kind, field: &str) -> usize {
+    kind.headers().into_iter().chain(kind.footers()).position(|f| f == field).unwrap_or(0)
+}
+
+/// The form's Number box: editable while the record is open, unique per kind
+/// (checked on save).
+fn number_input<'a>(theme: Theme, draft: &'a Document, locked: bool, state: &State) -> Element<'a, Message> {
+    if locked {
+        return read_only(theme, &draft.number);
+    }
+    text_input(&next_number(state), &draft.number)
+        .on_input(Message::Number)
+        .style(inputs::text(theme))
+        .size(typography::form_input())
+        .padding([spacing::SPACE_10, spacing::SPACE_12])
+        .width(Length::Fill)
+        .into()
 }
 
 /// A read-only value drawn as a disabled input.
@@ -3098,6 +3190,44 @@ mod tests {
                 let _: Element<'_, Message> = view(&state, theme);
             }
         }
+    }
+
+    #[test]
+    fn the_number_is_editable_unique_and_the_date_boxes_open_a_calendar() {
+        let ctx = ctx();
+        let mut state = load(&ctx, Kind::Quotation);
+        update(&mut state, Message::New, &ctx);
+        assert_eq!(state.draft.as_ref().unwrap().number, "QT-1001");
+        let customer = state.links.customers[0].clone();
+        let item = state.links.items[0].clone();
+        update(&mut state, Message::Field("Customer".into(), customer.clone()), &ctx);
+        update(&mut state, Message::Line(0, "Item".into(), item.clone()), &ctx);
+        update(&mut state, Message::Line(0, "Qty".into(), "1".into()), &ctx);
+        update(&mut state, Message::Line(0, "Unit Price".into(), "10".into()), &ctx);
+        update(&mut state, Message::Number("Q-A".into()), &ctx);
+        // The date box opens its grid, a day sets the date, Clear blanks it.
+        update(&mut state, Message::DatePicker("Date".into()), &ctx);
+        assert!(state.date_picker.open.is_some());
+        for theme in [Theme::Light, Theme::Dark] {
+            let _: Element<'_, Message> = view(&state, theme);
+        }
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 3, 9);
+        update(&mut state, Message::DatePick("Date".into(), day), &ctx);
+        assert_eq!(state.date_picker.open, None);
+        assert_eq!(state.draft.as_ref().unwrap().get("Date"), "2026-03-09");
+        update(&mut state, Message::Save, &ctx);
+        assert_eq!(state.error, None);
+        assert_eq!(state.docs[0].number, "Q-A");
+        // The same number is refused; a blank one is refused before saving.
+        update(&mut state, Message::New, &ctx);
+        update(&mut state, Message::Field("Customer".into(), customer), &ctx);
+        update(&mut state, Message::Line(0, "Item".into(), item), &ctx);
+        update(&mut state, Message::Number("Q-A".into()), &ctx);
+        update(&mut state, Message::Save, &ctx);
+        assert!(state.error.as_deref().unwrap_or("").contains("already used"), "{:?}", state.error);
+        update(&mut state, Message::Number("  ".into()), &ctx);
+        update(&mut state, Message::Save, &ctx);
+        assert_eq!(state.error.as_deref(), Some("Enter a document number."));
     }
 
     #[test]

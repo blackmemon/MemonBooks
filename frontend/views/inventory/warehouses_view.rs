@@ -806,7 +806,11 @@ fn list_tab(state: &State, theme: Theme) -> Element<'_, Message> {
             let grid: Element<'_, Message> = if table_rows.is_empty() {
                 labels::muted(theme, "No pallets: this warehouse holds no stock.", typography::label()).into()
             } else {
-                table::grid(theme, &["Section", "Pallet", "Product", "Quantity", "Status"], &[2, 2, 4, 1, 1], &[3], table_rows, None)
+                table::grid_tagged(theme, &["Section", "Pallet", "Product", "Quantity", "Status"], &[2, 2, 4, 1, 1], &[3], table_rows, 4, |s| match s {
+                    "Done" => BadgeTone::Positive,
+                    "Pending" => BadgeTone::Warning,
+                    _ => BadgeTone::Negative,
+                })
             };
             body = body.push(grid).push(
                 row![
@@ -1000,7 +1004,11 @@ fn layout_tab(state: &State, theme: Theme) -> Element<'_, Message> {
     let products: Element<'_, Message> = if rows.is_empty() {
         labels::muted(theme, "This warehouse holds no stock.", typography::label()).into()
     } else {
-        table::grid(theme, &["Code", "Product", "Quantity", "Racks needed", "Status"], &[2, 4, 1, 1, 2], &[2, 3], rows, None)
+        table::grid_tagged(theme, &["Code", "Product", "Quantity", "Racks needed", "Status"], &[2, 4, 1, 1, 2], &[2, 3], rows, 4, |s| match s {
+            "In stock" => BadgeTone::Positive,
+            "Error" => BadgeTone::Negative,
+            _ => BadgeTone::Warning,
+        })
     };
     col.push(card(theme, "Racks by product", "Low stock shows as Pending. No rack space left shows as Error.", products)).into()
 }

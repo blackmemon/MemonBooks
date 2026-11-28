@@ -59,7 +59,8 @@ fn paid_field(kind: Kind) -> &'static str {
 
 /// A line's amount before tax: quantity times price less the discount percentage.
 fn net_of_line(l: &std::collections::BTreeMap<String, String>) -> Decimal {
-    dec(get(l, "Qty")) * dec(get(l, "Unit Price")) * (Decimal::ONE - dec(get(l, "Discount")) / Decimal::from(100))
+    let gross = dec(get(l, "Qty")) * dec(get(l, "Unit Price"));
+    gross - crate::backend::transactions::documents::line_discount(dec(get(l, "Qty")), dec(get(l, "Unit Price")), dec(get(l, "Discount")))
 }
 
 /// An invoice's amount before tax: quantity times price less discount over
@@ -439,6 +440,21 @@ mod tests {
         assert_eq!(valuation.columns, vec!["Category", "Value"]);
         assert_eq!(valuation.rows, vec![vec!["Kitchen".to_string(), "100.00".to_string()], vec!["Linen".to_string(), "2900.00".to_string()]]);
         assert_eq!(valuation.totals.unwrap(), vec!["Total".to_string(), "3000.00".to_string()]);
+    }
+
+    #[test]
+    fn the_summary_takes_the_discount_as_a_percentage_before_tax() {
+        let mut d = invoice(Kind::SaleInvoice, "SI-1", "A", "2026-11-01", "", "0", "0", "Posted");
+        d.lines = vec![[("Item", "1 · Big"), ("Qty", "2"), ("Unit Price", "100"), ("Discount", "20"), ("Tax %", "10")]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()];
+        d.recalculate().unwrap();
+        // 2 x 100 = 200, less 20 % = 160, plus 10 % tax = 176
+        assert_eq!(d.get("Total Amount"), "176.00");
+        assert_eq!(d.get("Total Discount"), "40");
+        let t = summary(Kind::SaleInvoice, &[d]);
+        assert_eq!(t.rows[0][2..5], ["160.00".to_string(), "16.00".to_string(), "176.00".to_string()]);
     }
 
     #[test]

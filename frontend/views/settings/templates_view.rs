@@ -4,10 +4,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use iced::widget::{button, column, container, row, scrollable, text, text_editor, text_input};
+use iced::widget::{button, column, container, row, scrollable, svg, text, text_editor, text_input};
 use iced::{Element, Length};
 
 use crate::backend::reports::document_print;
+use crate::backend::reports::logo;
 use crate::backend::reports::template_design::{self as design, Template, TemplateStore, Version};
 use crate::backend::services::organization_service::OrganizationService;
 use crate::backend::services::party_service::PartyService;
@@ -74,6 +75,8 @@ pub struct State {
     pub sample: usize,
     /// The paper's content for the current template and sample.
     pub preview: Option<design::Preview>,
+    /// The logo image of the paper: path it was read from, picture, width over height.
+    pub logo_view: Option<(String, svg::Handle, f32)>,
     /// The saved versions of the current template.
     pub history: HashMap<i64, Vec<Version>>,
     // Numbering
@@ -106,6 +109,14 @@ pub enum Message {
     PickTemplate(String),
     Set(&'static str, String),
     Flag(&'static str),
+    /// Opens the file picker for the logo image.
+    ChooseLogo,
+    /// Imports this image file as the logo.
+    LogoFile(std::path::PathBuf),
+    /// Per-row Library buttons.
+    DuplicateOne(i64),
+    MakeDefaultOne(i64),
+    AskDeleteOne(i64),
     Edit(&'static str, text_editor::Action),
     Note(String),
     Save,
@@ -275,6 +286,10 @@ fn refresh(state: &mut State, ctx: &Ctx) {
         (Some(t), Some(d)) => Some(design::preview(t, d)),
         _ => None,
     };
+    let wanted = state.preview.as_ref().map(|p| p.logo_image.clone()).unwrap_or_default();
+    if state.logo_view.as_ref().map(|l| l.0.as_str()) != Some(wanted.as_str()) {
+        state.logo_view = logo::preview_svg(&wanted).map(|(bytes, w, h)| (wanted, svg::Handle::from_memory(bytes), w as f32 / h.max(1) as f32));
+    }
 }
 
 fn apply(state: &mut State, message: Message, ctx: &Ctx) {
@@ -308,10 +323,41 @@ fn apply(state: &mut State, message: Message, ctx: &Ctx) {
                 };
             });
         }
+        Message::Flag("hdr.logoClear") => {
+            edit(state, clear_logo);
+            state.message = Some("Logo image removed".into());
+        }
         Message::Flag(key) => edit(state, |t| {
             let on = !t.flag(key);
             t.set_flag(key, on);
         }),
+        Message::ChooseLogo => {
+            if let Some(path) = rfd::FileDialog::new().add_filter("Image", &["png", "jpg", "jpeg"]).pick_file() {
+                apply(state, Message::LogoFile(path), ctx);
+            }
+        }
+        Message::LogoFile(path) => match logo::import(&path, &ctx.uploads_dir) {
+            Ok((stored, w, h)) => {
+                edit(state, |t| {
+                    t.set("hdr.logoImg", stored.to_string_lossy().to_string());
+                    t.set("hdr.logoW", w.to_string());
+                    t.set("hdr.logoH", h.to_string());
+                    t.set_flag("hdr.logo", true);
+                });
+                state.message = Some("Logo added".into());
+            }
+            Err(err) => state.error = Some(err),
+        },
+        Message::DuplicateOne(id) => {
+            state.selected = HashSet::from([id]);
+            apply(state, Message::DuplicateSelected, ctx);
+        }
+        Message::MakeDefaultOne(id) => {
+            state.selected = HashSet::from([id]);
+            apply(state, Message::MakeDefault, ctx);
+            state.selected.clear();
+        }
+        Message::AskDeleteOne(id) => state.confirm_delete = Some(vec![id]),
         Message::Edit(key, action) => {
             if let Some(e) = state.editors.get_mut(key) {
                 e.0.perform(action);
@@ -566,6 +612,12 @@ fn edit(state: &mut State, change: impl FnOnce(&mut Template)) {
     }
 }
 
+fn clear_logo(t: &mut Template) {
+    for key in ["hdr.logoImg", "hdr.logoW", "hdr.logoH"] {
+        t.set(key, if key == "hdr.logoImg" { "" } else { "0" });
+    }
+}
+
 fn numbering_edit(state: &mut State, change: impl FnOnce(&mut Numbering)) {
     let mut n = state.num_draft.clone().unwrap_or_else(|| state.numbering.clone());
     change(&mut n);
@@ -650,6 +702,16 @@ fn library_cells(state: &State, t: &Template) -> Vec<String> {
     ]
 }
 
+/// `rowBtns` after Edit: Make default is left out for the default template.
+fn row_buttons(is_default: bool) -> Vec<&'static str> {
+    let mut v = vec!["Duplicate"];
+    if !is_default {
+        v.push("Make default");
+    }
+    v.push("Delete");
+    v
+}
+
 fn library(state: &State, theme: Theme) -> Element<'_, Message> {
     let found = library_rows(state);
     let total = found.len();
@@ -718,12 +780,14 @@ fn library(state: &State, theme: Theme) -> Element<'_, Message> {
                 Cell::text(c[9].clone()),
             ])
             .with_primary_action("Edit")
+            .with_extra_actions(row_buttons(t.is_default()).iter().map(|l| l.to_string()).collect())
         })
         .collect();
     let ids: Vec<i64> = found.iter().map(|t| t.id.unwrap_or_default()).collect();
     let flags: Vec<bool> = ids.iter().map(|id| state.selected.contains(id)).collect();
-    let (row_ids, select_ids, open_ids, edit_ids) = (ids.clone(), ids.clone(), ids.clone(), ids);
-    let table = data_table::view_flat(
+    let defaults: Vec<bool> = found.iter().map(|t| t.is_default()).collect();
+    let (row_ids, select_ids, open_ids, edit_ids, extra_ids) = (ids.clone(), ids.clone(), ids.clone(), ids.clone(), ids);
+    let table = data_table::view_flat_actions(
         theme,
         columns,
         &visible,
@@ -733,6 +797,11 @@ fn library(state: &State, theme: Theme) -> Element<'_, Message> {
         move |on| Message::SelectAllRows(select_ids.clone(), on),
         move |i| Message::Preview(open_ids[i]),
         move |i| Message::EditTemplate(edit_ids[i]),
+        move |i, n| match row_buttons(defaults[i]).get(n) {
+            Some(&"Duplicate") => Message::DuplicateOne(extra_ids[i]),
+            Some(&"Make default") => Message::MakeDefaultOne(extra_ids[i]),
+            _ => Message::AskDeleteOne(extra_ids[i]),
+        },
     );
     let footer = list_page::footer(list_page::Footer {
         theme,
@@ -760,9 +829,6 @@ fn library(state: &State, theme: Theme) -> Element<'_, Message> {
         let mut line = row![text(format!("{} selected", state.selected.len())).size(typography::label()).color(theme.neutral_front())]
             .spacing(spacing::SPACE_12)
             .align_y(iced::Alignment::Center);
-        if state.selected.len() == 1 {
-            line = line.push(bulk("Make default", Message::MakeDefault, false));
-        }
         line = line.push(bulk("Duplicate Selected", Message::DuplicateSelected, false)).push(bulk("Delete Selected", Message::AskDelete, true));
         content = content.push(line);
     }
@@ -836,6 +902,8 @@ enum F {
     Pick(&'static str, &'static str, Vec<String>, bool),
     Check(&'static str, &'static str),
     Read(&'static str, String, bool),
+    /// A file field: label, what it holds, the button's message.
+    File(&'static str, String, Message),
 }
 
 fn render<'a>(state: &'a State, theme: Theme, t: &'a Template, f: F) -> (u16, Element<'a, Message>) {
@@ -873,6 +941,16 @@ fn render<'a>(state: &'a State, theme: Theme, t: &'a Template, f: F) -> (u16, El
         F::Check(label, key) => {
             let on = if key == "def" { t.is_default() } else { t.flag(key) };
             (1, card_blocks::check_field(theme, label.to_string(), on, Message::Flag(key)))
+        }
+        F::File(label, value, pick) => {
+            let line: Element<'a, Message> = row![
+                button(text("Choose image").size(typography::label()).font(fonts::MEDIUM)).padding([spacing::SPACE_8, spacing::SPACE_16]).style(button_style::outlined(theme, false)).on_press(pick),
+                labels::muted(theme, value, typography::label()),
+            ]
+            .spacing(spacing::SPACE_12)
+            .align_y(iced::Alignment::Center)
+            .into();
+            (2, card_blocks::field(theme, label, line, 1))
         }
         F::Read(label, value, wide) => (if wide { 2 } else { 1 }, card_blocks::field(theme, label, read_only(theme, &value), 1)),
     }
@@ -961,7 +1039,12 @@ fn builder<'a>(state: &'a State, theme: Theme, t: &'a Template) -> Vec<Element<'
         vec![
             F::Check("Show logo", "hdr.logo"),
             F::Text("Logo text (if no image)", "hdr.logoText", false, ""),
-            F::Read("Logo image", "No image. The logo text is used.".into(), true),
+            F::File(
+                "Logo image",
+                if t.get("hdr.logoImg").is_empty() { "No image. The logo text is used.".to_string() } else { format!("Image added ({} x {} px)", t.get("hdr.logoW"), t.get("hdr.logoH")) },
+                Message::ChooseLogo,
+            ),
+            F::Check("Remove logo image (tick to clear)", "hdr.logoClear"),
             F::Text("Company name", "hdr.company", true, ""),
             F::Area("Address and contact lines", "hdr.lines", "One line per row."),
             F::Text("Document title", "hdr.title", true, "Leave empty to use the document name."),
@@ -1109,6 +1192,7 @@ fn paper<'a>(state: &'a State, theme: Theme, t: &'a Template, title: &str, sub: 
                 band: t.flag("style.band"),
                 logo: t.flag("hdr.logo"),
                 logo_text: t.get("hdr.logoText"),
+                logo_image: state.logo_view.as_ref().map(|(_, h, r)| (h, *r)),
                 show_title: t.flag("hdr.showTitle"),
                 page_mm: t.page_mm(),
                 margins_mm: m,
@@ -1528,6 +1612,53 @@ mod tests {
         assert!(state.import_errors.is_empty(), "{:?}", state.import_errors);
         assert_eq!(state.templates.len(), 20);
         let _ = std::fs::remove_dir_all(&ctx.export_dir);
+    }
+
+    #[test]
+    fn a_logo_image_is_stored_previewed_printed_and_removed_and_row_buttons_work() {
+        let dir = std::env::temp_dir().join(format!("mb_tpl_logo_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("logo.png");
+        {
+            let mut enc = png::Encoder::new(std::fs::File::create(&src).unwrap(), 4, 2);
+            enc.set_color(png::ColorType::Rgb);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().unwrap().write_image_data(&[90u8; 24]).unwrap();
+        }
+        let mut ctx = ctx();
+        ctx.uploads_dir = dir.join("uploads");
+        design::seed_standard(&store(&ctx), 1).unwrap();
+        let mut state = load(&ctx, 0);
+        let id = state.templates[0].id.unwrap();
+        update(&mut state, Message::EditTemplate(id), &ctx);
+        update(&mut state, Message::LogoFile(src.clone()), &ctx);
+        let stored = state.draft.as_ref().unwrap().get("hdr.logoImg").to_string();
+        assert!(std::path::Path::new(&stored).starts_with(&ctx.uploads_dir) && std::path::Path::new(&stored).exists());
+        assert_eq!(state.draft.as_ref().unwrap().get("hdr.logoW"), "4");
+        assert!(logo::preview_svg(&stored).is_some());
+        build_all(&state);
+        let o = state.draft.as_ref().unwrap().print_options(None);
+        assert!(o.logo.is_some());
+        update(&mut state, Message::LogoFile(dir.join("missing.png")), &ctx);
+        assert!(state.error.is_some());
+        update(&mut state, Message::Flag("hdr.logoClear"), &ctx);
+        assert_eq!(state.draft.as_ref().unwrap().get("hdr.logoImg"), "");
+        assert!(state.logo_view.is_none());
+        assert!(state.draft.as_ref().unwrap().print_options(None).logo.is_none());
+        // Library row buttons.
+        update(&mut state, Message::Sub(LIBRARY), &ctx);
+        build_all(&state);
+        let before = state.templates.len();
+        update(&mut state, Message::DuplicateOne(id), &ctx);
+        assert_eq!(state.templates.len(), before + 1);
+        let other = state.templates.iter().find(|t| t.doc == state.templates.iter().find(|x| x.id == Some(id)).unwrap().doc && t.id != Some(id)).and_then(|t| t.id).unwrap();
+        update(&mut state, Message::MakeDefaultOne(other), &ctx);
+        assert!(state.templates.iter().find(|t| t.id == Some(other)).unwrap().is_default());
+        update(&mut state, Message::AskDeleteOne(other), &ctx);
+        assert_eq!(state.confirm_delete, Some(vec![other]));
+        build_all(&state);
+        assert_eq!(row_buttons(true), vec!["Duplicate", "Delete"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

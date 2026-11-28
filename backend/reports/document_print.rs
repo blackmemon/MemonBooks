@@ -10,6 +10,7 @@ use qrcode::{Color, QrCode};
 use crate::backend::core::errors::{AppError, AppResult};
 use crate::backend::master_lists::MasterRecord;
 use crate::backend::reports::barcode;
+use crate::backend::reports::logo::Logo;
 use crate::backend::reports::pdf::{self, PageSpec, Rect};
 use crate::backend::transactions::documents::{calculated, parse_date, Document, Kind};
 use crate::database::database::{Database, Migration};
@@ -56,6 +57,8 @@ pub struct PrintOptions {
     pub signatures: Option<(String, String)>,
     /// Extra lines under the header (the template's custom fields, merged).
     pub extra_lines: Vec<String>,
+    /// The template's logo image, printed at the top left.
+    pub logo: Option<Logo>,
 }
 
 impl PrintOptions {
@@ -78,6 +81,7 @@ impl PrintOptions {
             spec.width = w * pdf::MM;
             spec.height = h * pdf::MM;
         }
+        spec.logo = self.logo.clone();
         spec
     }
 }
@@ -103,6 +107,7 @@ impl Default for PrintOptions {
             terms: String::new(),
             signatures: None,
             extra_lines: Vec::new(),
+            logo: None,
         }
     }
 }
@@ -473,6 +478,19 @@ mod tests {
         let plain = String::from_utf8_lossy(&render(&d, &PrintOptions { qr: false, barcode: false, watermark: "None".into(), ..Default::default() }, today)).into_owned();
         assert_eq!(plain.matches(" re f ").count(), 0);
         assert!(!plain.contains("(DRAFT) Tj"));
+    }
+
+    #[test]
+    fn a_logo_is_written_into_the_pdf_above_the_text() {
+        use crate::backend::reports::logo::{Logo, LogoData};
+        let today = NaiveDate::from_ymd_opt(2026, 11, 26).unwrap();
+        let logo = Logo { width: 2, height: 1, data: LogoData::Rgb(vec![255, 0, 0, 0, 255, 0]) };
+        let o = PrintOptions { logo: Some(logo), ..Default::default() };
+        let pdf = String::from_utf8_lossy(&render(&invoice(), &o, today)).into_owned();
+        assert!(pdf.contains("/Subtype /Image /Width 2 /Height 1") && pdf.contains("ff0000"));
+        assert!(pdf.contains("/Im1 Do") && pdf.contains("/XObject << /Im1 4 0 R >>"));
+        let plain = String::from_utf8_lossy(&render(&invoice(), &PrintOptions::default(), today)).into_owned();
+        assert!(!plain.contains("/Im1"));
     }
 
     #[test]

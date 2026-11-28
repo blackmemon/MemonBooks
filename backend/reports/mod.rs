@@ -15,6 +15,7 @@ pub mod fixed_assets;
 pub mod general_ledger;
 pub mod inventory;
 pub mod ledger_reports;
+pub mod logo;
 pub mod pdf;
 pub mod profit_loss;
 pub mod purchases;

@@ -275,6 +275,8 @@ pub struct EditorBox<'a, M> {
     pub on_next: Option<M>,
     pub on_close: M,
     pub on_add: M,
+    /// Opens the employee's profile.
+    pub on_preview: M,
     pub stats: Vec<(String, usize)>,
     pub month: String,
     pub on_month_prev: M,
@@ -395,6 +397,7 @@ pub fn editor<'a, M: Clone + 'a>(c: EditorBox<'a, M>) -> Element<'a, M> {
         ]
         .spacing(spacing::SPACE_4),
         Space::with_width(Length::Fill),
+        crate::frontend::components::list_page::tool_button(theme, "Preview", c.on_preview),
         crate::frontend::components::list_page::tool_button(theme, "Add Attendance", c.on_add),
     ]
     .spacing(spacing::SPACE_10)

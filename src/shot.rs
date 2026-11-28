@@ -195,6 +195,10 @@ fn script(app: &mut MemonBooks, s: &str) {
                 }
                 "edit" => send(app, dv::Message::Edit(n(2))),
                 "new" => send(app, dv::Message::New),
+                "datepick" => {
+                    send(app, dv::Message::New);
+                    send(app, dv::Message::DatePicker("Date".into()));
+                }
                 "preview" => send(app, dv::Message::OpenPreview(n(2))),
                 "ptab" => {
                     send(app, dv::Message::OpenPreview(n(2)));
@@ -302,6 +306,11 @@ fn script(app: &mut MemonBooks, s: &str) {
         "sysadd" => app.update(Message::SystemSettings(
             memonbooks::frontend::views::settings::system_settings_view::Message::List(
                 memonbooks::frontend::views::setup::master_list_view::Message::Add,
+            ),
+        )),
+        "tpllogo" => app.update(Message::SystemSettings(
+            memonbooks::frontend::views::settings::system_settings_view::Message::Templates(
+                memonbooks::frontend::views::settings::templates_view::Message::LogoFile(s.split_once(':').map(|x| x.1).unwrap_or("").into()),
             ),
         )),
         "tplsub" => app.update(Message::SystemSettings(

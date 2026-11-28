@@ -44,6 +44,39 @@ pub fn grid<'a, M: 'a>(
     body.into()
 }
 
+/// [`grid`] where column `tag` shows its text as a small status pill
+/// (`.bd.sm`) in the tone `tone` gives.
+pub fn grid_tagged<'a, M: 'a>(
+    theme: Theme,
+    labels: &[&str],
+    widths: &[u16],
+    right: &[usize],
+    rows: Vec<Vec<String>>,
+    tag: usize,
+    tone: impl Fn(&str) -> crate::frontend::components::badges::BadgeTone,
+) -> Element<'a, M> {
+    let mut body = column![grid_header(theme, labels, widths, right)];
+    let count = rows.len();
+    for (i, cells) in rows.into_iter().enumerate() {
+        let mut line = Row::new().spacing(spacing::SM).align_y(Alignment::Center);
+        for (index, cell) in cells.into_iter().enumerate() {
+            let content: Element<'a, M> = if index == tag {
+                let t = tone(&cell);
+                crate::frontend::components::badges::status_pill_sm(theme, cell, t)
+            } else {
+                let cell = if right.contains(&index) { crate::frontend::components::card_blocks::group_thousands(&cell) } else { cell };
+                text(cell).size(typography::body()).color(theme.neutral_font()).into()
+            };
+            line = line.push(grid_cell(content, index, widths, right));
+        }
+        body = body.push(container(line).padding([spacing::SPACE_10, 0.0]));
+        if i + 1 < count {
+            body = body.push(divider_line(theme));
+        }
+    }
+    body.into()
+}
+
 /// One cell of a [`grid`] column, right-aligned when listed in `right`.
 fn grid_cell<'a, M: 'a>(
     content: impl Into<Element<'a, M>>,

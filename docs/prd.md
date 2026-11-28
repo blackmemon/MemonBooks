@@ -69,7 +69,7 @@ Legend: **Implemented** = backend, screen and tests exist · **Partial** = some 
 | A1 | Companies (multi-company), default company and fiscal year at first run | Implemented | `OrganizationService`, `settings/companies_view` |
 | A2 | Chart of accounts (parent/child, status, reference code, attachments) | Implemented | `maintain/chart_of_accounts_view`; cycle rejection; migrations 500–502 |
 | A3 | Fiscal periods (Open → Closed → Locked) | Partial | creation and posting rules done; no screen to close/lock periods found |
-| A4 | Manual journal entry, balanced-entry enforcement, posting, reversal | Implemented | `journal_entry_view`, `journal_entries_view`, `transaction_engine` |
+| A4 | Manual journal entry, balanced-entry enforcement, posting, reversal | Implemented | `workflows/workflow_view` (Journal Vouchers), `transaction_engine` |
 | A5 | General ledger | Implemented | `ledger_view` |
 | A6 | Trial balance (as-of date, CSV export) | Implemented | `trial_balance_view` |
 | A7 | Opening balances, period closing entries | Partial | backend modules only (`opening_balances.rs`, `period_closing.rs`) |
@@ -98,8 +98,8 @@ Legend: **Implemented** = backend, screen and tests exist · **Partial** = some 
 | T4 | 23 generic document kinds (orders, challans, receipts, returns, vouchers, trips…) with templates, conversion and stock effects | Partial | `DocumentService`, `workflow_*` tables, `tests/workflows.rs`; only the dashboard reads them |
 | T5 | Point of sale: terminals, sessions, cash drawer, multi-payment sales, barcode | Implemented | `pos/pos_view`, `SalesService` |
 | T6 | Expenses and expense claims (approve / reject / reimburse) | Implemented | `hr/expenses_view`, `ExpenseService` |
-| T7 | Fixed assets and depreciation | Implemented | `accounting/fixed_assets_view` |
-| T8 | Tax rates; tax transactions | Implemented | `accounting/tax_rates_view`, migration 1400–1401. Invoice tax is not posted to a separate tax account (CHANGELOG / guide note) – Partial for tax posting |
+| T7 | Fixed assets and depreciation | Implemented | `setup/setup_lists_view` (Fixed Assets tab) |
+| T8 | Tax rates; tax transactions | Implemented | `setup/setup_lists_view` (Tax Rates tab), migration 1400–1401. Invoice tax is not posted to a separate tax account (CHANGELOG / guide note) – Partial for tax posting |
 | T9 | Bank reconciliation, cash management | Partial | backend modules only |
 
 ### 5.4 People

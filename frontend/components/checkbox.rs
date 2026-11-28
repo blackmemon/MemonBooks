@@ -59,15 +59,6 @@ pub enum CheckState {
 }
 
 impl CheckState {
-    pub fn from_counts(selected: usize, total: usize) -> Self {
-        if total == 0 || selected == 0 {
-            CheckState::Unchecked
-        } else if selected >= total {
-            CheckState::Checked
-        } else {
-            CheckState::Partial
-        }
-    }
 }
 
 /// Width and height of the table checkbox (`.cbx`, 16 px).

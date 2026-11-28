@@ -58,7 +58,7 @@ Use `frontend/views/accounting/maintain/warehouse_view.rs` (cards + side panel +
 3. **Domain** – `backend/<area>/price_lists.rs`: struct + `impl Validate` using `require_non_empty`, `require_max_length`, `require_positive`.
 4. **Repository** – `PriceListRepository::new(db)`, CRUD with `params![]`, translate `is_constraint_violation()` into a clear message.
 5. **Service** – `PriceListService::new(db)` with `list(company_id)`, `create`, `update`, `delete`.
-6. **Components** – if a new visual element is needed, add **one function** to the matching component file (or a new file listed in `components/mod.rs`). Reuse first: `panels::page_card`, `page_header`, `toolbar`, `row_snap`, `side_panel`, `forms`, `badges`, `button`.
+6. **Components** – if a new visual element is needed, add **one function** to the matching component file (or a new file listed in `components/mod.rs`). Reuse first: `list_page`, `data_table`, `record_drawer`, `record_preview`, `dialogs`, `confirmation`, `tabs`, `badges`, `button`.
 7. **View skeleton**
 
    ```rust
@@ -72,11 +72,11 @@ Use `frontend/views/accounting/maintain/warehouse_view.rs` (cards + side panel +
    pub fn load(ctx: &Ctx) -> State { /* service.list(ctx.company_id) */ }
    pub fn update(state: &mut State, message: Message, ctx: &Ctx) { /* match; call service; set error/message */ }
    pub fn view(state: &State, theme: Theme) -> Element<'_, Message> {
-       panels::page_card(theme, header, body, Some(footer))   // shared page card
+       list_page::page(column![title_block, bar, table_card, footer])   // shared list page
    }
    ```
 
-   Read widths with `responsive` and decide columns with `spacing::layout_class` / `spacing::grid_columns`; use `spacing::panel_split` for the side panel.
+   Read widths with `responsive` and decide columns with `spacing::layout_class` / `spacing::grid_columns`; open details in `record_drawer` and forms in `dialogs::form`.
 8. **Field names** – put column/field names in one `const` array and use it for headers, forms and CSV export (the style test enforces this for vendors, banks and warehouses).
 9. **Export** – build `(headers, rows)` and call `csv::export_csv`, write via `ctx.export_path("price_lists.csv")`.
 10. **Route** – section 7.

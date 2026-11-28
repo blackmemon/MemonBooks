@@ -484,10 +484,10 @@ pub fn view(state: &State, theme: Theme) -> Element<'_, Message> {
         .map(|e| {
             Row::new(vec![
                 Cell::text(entry_number(e, &state.documents)),
-                Cell::text(e.transaction_date.to_string()),
+                Cell::date(e.transaction_date.to_string()),
                 Cell::text(e.description.clone().unwrap_or_default()),
                 Cell::text(source_of(e.transaction_type)),
-                Cell::text(money(&e.total_debits().to_string())),
+                Cell::money(money(&e.total_debits().to_string()), false),
                 Cell::status(status_label(e), status_tone(e)),
             ])
         })

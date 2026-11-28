@@ -196,49 +196,20 @@ pub fn bar_ext<'a, M: Clone + 'a>(config: Bar<'a, M>, extras: Extras<'a, M>) -> 
     .padding([spacing::SPACE_8, spacing::SPACE_12])
     .style(button_style::primary(theme))
     .on_press(on_add);
-    let mut tail: Vec<Element<'a, M>> = Vec::new();
-    let (add, second_row) = if add_in_second_row {
-        let line = row(second_row).push(add).spacing(spacing::SPACE_8).align_y(Alignment::Center);
-        (None, Some(line))
-    } else {
-        // The extra tools sit in the first row, between Export and the add button.
-        tail = second_row;
-        (Some(add), None)
-    };
+    // `.abar` wraps: the segments, the search box and the buttons flow onto
+    // as many lines as the width needs, the buttons pushed to the right.
+    let _ = add_in_second_row;
     let segments = tabs::segmented(theme, &items, active_tab, on_tab);
-    let first: Element<'a, M> = if is_narrow() {
-        // `.abar` wraps: the segments, the search box and the buttons flow
-        // onto as many lines as the window needs.
-        let mut items: Vec<Element<'a, M>> = vec![segments, search_box.into()];
-        items.extend(after_search);
-        let push_from = items.len();
-        items.extend(leading_tools);
-        items.push(tool_button(theme, "Reset All", on_reset));
-        items.extend(columns_button.then(|| tool_button(theme, "Columns", on_columns)));
-        items.push(tool_button(theme, export_label, on_export));
-        items.extend(tail);
-        items.extend(add.map(Element::from));
-        flow_row(items, push_from, spacing::SPACE_8)
-    } else {
-        row![segments, search_box]
-            .push_maybe(after_search)
-            .push(Space::with_width(Length::Fill))
-            .extend(leading_tools)
-            .push(tool_button(theme, "Reset All", on_reset))
-            .push_maybe(columns_button.then(|| tool_button(theme, "Columns", on_columns)))
-            .push(tool_button(theme, export_label, on_export))
-            .extend(tail)
-            .push_maybe(add)
-            .spacing(spacing::SPACE_8)
-            .align_y(Alignment::Center)
-            .width(Length::Fill)
-            .height(Length::Shrink)
-            .into()
-    };
-    match second_row {
-        Some(line) => column![first, line].spacing(spacing::SPACE_8).into(),
-        None => first,
-    }
+    let mut flow: Vec<Element<'a, M>> = vec![segments, search_box.into()];
+    flow.extend(after_search);
+    let push_from = flow.len();
+    flow.extend(leading_tools);
+    flow.push(tool_button(theme, "Reset All", on_reset));
+    flow.extend(columns_button.then(|| tool_button(theme, "Columns", on_columns)));
+    flow.push(tool_button(theme, export_label, on_export));
+    flow.extend(second_row);
+    flow.push(add.into());
+    flow_row(flow, push_from, spacing::SPACE_8)
 }
 
 /// The footer's state: which rows are on show and the paging messages.

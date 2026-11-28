@@ -6,9 +6,8 @@ use iced::alignment::Horizontal;
 use iced::widget::{button, column, container, text, Row, Space};
 use iced::{Alignment, Background, Border, Color, Element, Length, Theme as IcedTheme};
 
-use crate::frontend::components::button as button_style;
 use crate::frontend::components::colors::Theme;
-use crate::frontend::components::{fonts, icons, shadows, spacing, typography};
+use crate::frontend::components::{fonts, shadows, spacing, typography};
 
 /// A compact read-only table (the artifact's plain `.tb`): muted caption
 /// headers over a rule, 40 px body rows split by hairlines, then an optional
@@ -140,42 +139,6 @@ fn grid_row<'a, M: 'a>(
     container(line).padding([spacing::SPACE_10, 0.0]).into()
 }
 
-/// A clickable column label for a wide table's header row, followed by
-/// the sort arrow when the column is sorted (`Some(ascending)`).
-pub fn sort_header<'a, M: Clone + 'a>(
-    theme: Theme,
-    label: &'a str,
-    sorted: Option<bool>,
-    width: Length,
-    on_press: M,
-) -> Element<'a, M> {
-    let mut cell = Row::new()
-        .push(
-            text(label)
-                .size(typography::caption())
-                .font(fonts::MEDIUM)
-                .color(theme.neutral_front()),
-        )
-        .spacing(spacing::SPACE_4)
-        .align_y(Alignment::Center);
-    if let Some(ascending) = sorted {
-        cell = cell.push(
-            icons::icon(if ascending {
-                icons::SORT_ASCENDING
-            } else {
-                icons::SORT_DESCENDING
-            })
-            .size(typography::micro())
-            .color(theme.neutral_front()),
-        );
-    }
-    button(cell)
-        .padding(0)
-        .width(width)
-        .style(button_style::bare(theme))
-        .on_press(on_press)
-        .into()
-}
 
 /// A 1 px `--bd` rule (full strength) -- under a table header.
 pub fn divider_line_full<'a, M: 'a>(theme: Theme) -> Element<'a, M> {

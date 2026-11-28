@@ -18,9 +18,6 @@ use crate::frontend::components::colors::Theme;
 use crate::frontend::components::typography;
 use crate::frontend::components::{badges, button as button_style, fonts, icons, logo, shadows, spacing, states};
 
-/// Sidebar widths at the base type scale, outer margin included.
-pub const EXPANDED_WIDTH: f32 = spacing::SIDEBAR_WIDTH;
-pub const COLLAPSED_WIDTH: f32 = spacing::SIDEBAR_COLLAPSED_WIDTH;
 
 /// The width the sidebar occupies now (type scale applied), margin included.
 pub fn width(collapsed: bool) -> f32 {

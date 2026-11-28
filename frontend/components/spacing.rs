@@ -48,13 +48,8 @@ pub const SPACE_20: f32 = 20.0;
 pub const SPACE_40: f32 = 40.0;
 pub const ICON_BUTTON_SIZE: f32 = 36.0;
 pub const PAGE_BUTTON_WIDTH: f32 = 32.0;
-pub const FIELD_LABEL_WIDTH_100: f32 = 100.0;
-pub const FIELD_LABEL_WIDTH_130: f32 = 130.0;
-pub const FIELD_LABEL_WIDTH_160: f32 = 160.0;
 pub const TAB_UNDERLINE_HEIGHT: f32 = 2.0;
 pub const SEARCH_ICON_INSET: f32 = 36.0;
-/// `--rowh`: table row height.
-pub const TABLE_ROW_HEIGHT: f32 = 65.0;
 /// Table header row height (`.tb th`).
 pub const TABLE_HEADER_HEIGHT: f32 = 36.0;
 /// Control height of buttons, inputs and the search box (`.btn`, `.inp`).
@@ -66,10 +61,6 @@ pub const TOP_BAR_HEIGHT: f32 = 64.0;
 /// Card inner padding (`--pad`).
 pub const CARD_PAD: f32 = 20.0;
 pub const AVATAR_SIZE: f32 = 32.0;
-pub const CHECKBOX_COLUMN_WIDTH: f32 = 32.0;
-pub const ACTION_COLUMN_WIDTH: f32 = 48.0;
-/// The select-box column of a wide table, the box plus its gutter.
-pub const SELECT_COLUMN_WIDTH: f32 = 44.0;
 /// Height of a multi-line text input (e.g. a Description editor).
 pub const TEXT_AREA_HEIGHT: f32 = 96.0;
 pub const SEARCH_WIDTH: f32 = 288.0;
@@ -80,12 +71,6 @@ pub const HEADER_PADDING: Padding = Padding {
     bottom: 0.0,
     left: LG,
 };
-pub const CONTENT_PADDING: Padding = Padding {
-    top: 0.0,
-    right: LG,
-    bottom: LG,
-    left: LG,
-};
 
 /// Responsive breakpoints, defined once for every page. A width below
 /// `BREAKPOINT_NARROW` is [`LayoutClass::Narrow`], one below
@@ -93,8 +78,6 @@ pub const CONTENT_PADDING: Padding = Padding {
 /// [`LayoutClass::Wide`].
 pub const BREAKPOINT_NARROW: f32 = 800.0;
 pub const BREAKPOINT_WIDE: f32 = 1200.0;
-/// From here (about a 1920 screen) the type scale grows once more.
-pub const BREAKPOINT_XWIDE: f32 = 1700.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayoutClass {
@@ -119,19 +102,11 @@ pub fn layout_class(width: f32) -> LayoutClass {
 pub const PANEL_MIN_WIDTH: f32 = 360.0;
 pub const PANEL_WIDE_SHARE: f32 = 1.0 / 3.0;
 pub const PANEL_MEDIUM_SHARE: f32 = 0.45;
-/// A panel at least this wide lays its fields out in two columns.
-pub const PANEL_TWO_COLUMN_MIN_WIDTH: f32 = 520.0;
-/// Smallest width of a header or footer button, so its label never wraps.
-pub const BUTTON_MIN_WIDTH: f32 = 72.0;
-/// Narrowest the header search box is allowed to shrink to.
-pub const SEARCH_MIN_WIDTH: f32 = 140.0;
 /// Side of the tinted icon square leading a card or list row.
 pub const ICON_BOX_SIZE: f32 = 40.0;
 
 /// Side of one numbered cell in a layout grid.
 pub const GRID_CELL_SIZE: f32 = 28.0;
-/// Width of a fixed summary column beside a page's main area.
-pub const SUMMARY_PANEL_WIDTH: f32 = 260.0;
 /// Side of the colour swatch in a legend entry.
 pub const LEGEND_SWATCH_SIZE: f32 = 12.0;
 /// Height of a thin progress bar.
@@ -151,9 +126,6 @@ pub const CARD_MIN_WIDTH: f32 = 460.0;
 pub const TILE_STACK_HEIGHT: f32 = 96.0;
 /// Side of a compact icon-only button (a card's eye, Edit, Delete).
 pub const ICON_COMPACT_SIZE: f32 = 20.0;
-/// Whole card rows a grid shows when the height allows; fewer only when
-/// not even this many fit (never below one), more when more fit.
-pub const VISIBLE_CARD_ROWS: usize = 2;
 /// How much taller than [`card_height`] a row may grow to use up the
 /// spare height under the last whole row.
 pub const CARD_STRETCH_MAX: f32 = 1.5;
@@ -175,8 +147,6 @@ pub const SIDEBAR_COLLAPSED_WIDTH: f32 = 68.0;
 pub const SIDEBAR_COMPACT_WIDTH: f32 = 88.0;
 /// Margin around a floating sidebar (`lay-float`).
 pub const SIDEBAR_FLOAT_MARGIN: f32 = 12.0;
-/// Corner radius of the black sidebar panel.
-pub const SIDEBAR_RADIUS: f32 = 0.0;
 /// Width of the icon slot in a sidebar row, so labels line up.
 pub const SIDEBAR_ICON_SLOT: f32 = 20.0;
 /// Side of the logo mark in the sidebar header (`.logo`).
@@ -202,7 +172,6 @@ pub const PROFILE_COLUMN_MIN: f32 = 300.0;
 pub const PROFILE_COLUMN_MAX: f32 = 440.0;
 /// Fixed label column of a wide label/value row.
 pub const PAIR_LABEL_WIDTH: f32 = 150.0;
-pub const AVATAR_LARGE: f32 = 72.0;
 pub const TIMELINE_DOT: f32 = 32.0;
 pub const TIMELINE_LINE: f32 = 2.0;
 /// Height of one timeline entry; the line fills what the dot leaves.
@@ -266,9 +235,6 @@ pub fn grid_cell_size() -> f32 {
     grown(GRID_CELL_SIZE)
 }
 
-pub fn page_button_width() -> f32 {
-    grown(PAGE_BUTTON_WIDTH)
-}
 
 pub fn table_row_height() -> f32 {
     grown(crate::frontend::components::appearance::density().row_height())

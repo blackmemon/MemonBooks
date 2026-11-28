@@ -2,6 +2,8 @@
 
 A double-entry accounting and small-business ERP **desktop application**, written in Rust with the [iced](https://iced.rs/) GUI toolkit and an embedded SQLite database. It runs fully offline on one computer: no server, no web view, no Electron/Tauri/Flutter, no HTTP API.
 
+The interface is built to match the design artifact `docs/artifact-design/Memonbooks.html` (dark and light themes, six layouts, tablet and phone widths). Deliberate differences are listed in [docs/design.md](docs/design.md#intentional-differences-from-the-artifact).
+
 * Targets (per `PROJECT_SPEC.md`): Linux (Flatpak), Windows (Microsoft Store/MSIX), macOS. Only Linux builds were verified for this documentation.
 * Money is `rust_decimal::Decimal` everywhere – never `f32`/`f64`.
 * Every posted journal entry balances (debits = credits); corrections are reversals.
@@ -37,8 +39,11 @@ Status: **Implemented**, **Partial** or **Planned**. Full table with evidence: [
 | More reports, XLSX/PDF export, CSV/XLSX import | Partial (library code, no screens) |
 | Users, roles, password change, Argon2 hashing, TOTP | Partial (login is skipped at start-up; only `users.manage` is enforced) |
 | Backup/restore, licensing, notifications | Partial (backend only) |
-| Light/dark theme, font-size setting, responsive layout | Implemented |
-| Urdu/Arabic UI, keyboard shortcuts | Planned |
+| Light/dark theme, six layouts, font-size setting, responsive tablet and phone layouts | Implemented |
+| 14 trade and money documents (quotation to return, receipts, payments, journal vouchers) with templates, numbering and print/PDF | Implemented |
+| HR Admin (attendance, biometric punches, payroll run tracker, payslips), Business Setup lists | Implemented |
+| Command palette (Ctrl/Cmd+K) | Implemented |
+| Urdu/Arabic UI, other keyboard shortcuts | Planned |
 
 ## Prerequisites
 
@@ -125,7 +130,7 @@ Next to it: `logs/memonbooks.log`, `exports/` (CSV output), `uploads/` (attachme
 
 1. Start the app. On an empty database it creates the company *My Company* (USD), an open fiscal year, an *Administrator* role and the user `admin`.
 2. The generated one-time `admin` password is written to `logs/memonbooks.log` (`Password: …`). Note that the app currently opens directly as the first active user; use **Switch User** to sign in as another user. The first login requires a new password (minimum 10 characters).
-3. Use the sidebar: **Home**, **Maintain** (Chart of Accounts, Customers, Vendors, Bank Accounts, Warehouses), **New Journal Entry** / **Journal Entries**, **Trial Balance**, **Ledger Invoices / Bills**, **Products**, **Employees**, **Expenses**, **Point of Sale**, **Reports**, **Fixed Assets**, **Tax Rates**, **Settings**, **Companies**, **Users**.
+3. Use the sidebar groups: **Overview** (Dashboard, General Ledger, Advanced Search), **Sales**, **Purchases** and **Money** (the 14 documents), **Contacts & Banking** (Customers, Vendors, Bank Accounts, Chart of Accounts), **Inventory** (Items / Products, Warehouses, Stores, Units, Categories), **HR & Payroll** (Employees, HR Admin), **Business** (Point of Sale, Reports, Business Setup, Settings, Companies). The Users & Roles tab in Settings shows only for users with `users.manage`.
 4. Typical order: create accounts → customers/vendors → post an invoice or bill → record the payment → check Trial Balance and Reports → export CSV (written to `exports/`).
 5. To explore with sample data: `cargo run --bin seed_demo_data`.
 
@@ -135,10 +140,11 @@ Next to it: `logs/memonbooks.log`, `exports/` (CSV output), `uploads/` (attachme
 backend/     domain, services, repositories (SQL + migrations)
 database/    SQLite connection, migration runner, CSV/XLSX/PDF import-export
 configs/     paths, environment, preferences
-frontend/    components/ (all styles + widgets), views/ (screens)
+frontend/    components/ (all styles + widgets), views/ (screens), i18n/ (stubs)
 src/         main.rs (application), lib.rs, bin/ (demo and UI-check tools)
 tests/       integration tests + style_consistency guard
-assets/      bundled fonts (Geist, Lucide)
+assets/      bundled fonts (Geist, Lucide) and the logo SVGs
+tools/       artifact-render (renders the design artifact for comparison)
 packaging/   Flatpak, Windows (MSIX) and macOS manifests
 docs/        documentation (below)
 ```
@@ -148,7 +154,8 @@ docs/        documentation (below)
 | Document | Content |
 |----------|---------|
 | [docs/prd.md](docs/prd.md) | Product requirements and feature status |
-| [docs/design.md](docs/design.md) | UI standard, colours, type scale, layout, accessibility |
+| [docs/design.md](docs/design.md) | UI standard, colours, type scale, layout, accessibility, differences from the artifact |
+| [docs/redesign-progress.md](docs/redesign-progress.md) | Per-screen record of the artifact comparison |
 | [docs/architecture.md](docs/architecture.md) | Layers, start-up, data flow, module map |
 | [docs/database.md](docs/database.md) | Schema, migrations, ER diagrams, backup |
 | [docs/api.md](docs/api.md) | Internal service/repository API and file formats (there is no HTTP API) |
@@ -166,7 +173,7 @@ docs/        documentation (below)
 
 * No login enforcement at start-up, no encryption at rest, permissions mostly unenforced ([docs/security.md](docs/security.md)).
 * The bundled text font has no Urdu/Arabic glyphs and no rupee sign; the UI is English only ([docs/design.md](docs/design.md#11-known-limitations)).
-* No keyboard shortcuts.
+* Only Ctrl/Cmd+K and Escape are keyboard shortcuts.
 * Windows and macOS builds and the store packages have not been verified.
 
 Licence: not yet chosen (`license = "UNLICENSED"` in `Cargo.toml`; `LICENSE` is a TODO placeholder). Bundled fonts: Geist (SIL OFL 1.1), Lucide (ISC) under `assets/fonts/`.

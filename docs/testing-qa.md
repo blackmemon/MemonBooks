@@ -100,7 +100,7 @@ Tests that need a temp directory create one under `std::env::temp_dir()` and rem
 * `\u{…}` glyph escapes,
 * a font family named outside `fonts.rs`,
 * vendor column names, bank field names or warehouse field names written outside their single constant,
-* vendors, bank accounts and warehouses not building their page with `panels::page_card`.
+* bank accounts not building their page with the shared list toolbar (`list_page`).
 
 Allowed exceptions: `Color::WHITE`, `Color::BLACK`, `Color::TRANSPARENT`, `checkbox(..).size(16)`.
 

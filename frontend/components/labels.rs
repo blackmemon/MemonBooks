@@ -164,25 +164,6 @@ pub fn link<'a>(theme: Theme, value: impl text::IntoFragment<'a>) -> Text<'a> {
     text(value).size(typography::body()).color(theme.primary_ink())
 }
 
-/// `root / current`: the root is a link that sends `on_root`.
-pub fn breadcrumb<'a, M: Clone + 'a>(
-    theme: Theme,
-    root: impl text::IntoFragment<'a>,
-    current: impl text::IntoFragment<'a>,
-    on_root: M,
-) -> Element<'a, M> {
-    iced::widget::row![
-        iced::widget::button(link(theme, root).size(typography::emphasis()))
-            .padding(spacing::SPACE_2)
-            .style(button_style::bare(theme))
-            .on_press(on_root),
-        muted(theme, "/", typography::emphasis()),
-        strong(theme, current, typography::emphasis()),
-    ]
-    .spacing(spacing::SPACE_6)
-    .align_y(iced::Alignment::Center)
-    .into()
-}
 
 /// `.crumb`: `Dashboard › Group › Page` in 12 px muted text; the first part
 /// is a link, the last is the current page in the foreground colour.

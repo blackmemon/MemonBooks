@@ -58,24 +58,6 @@ pub fn view_with_action_style<'a, Message: Clone + 'a>(
         .into()
 }
 
-pub fn view_with_switcher<'a, Message: Clone + 'a>(
-    theme: Theme,
-    title: &'a str,
-    description: &'a str,
-    switcher: Element<'a, Message>,
-    action_label: &'a str,
-    on_action: Message,
-) -> Element<'a, Message> {
-    view_with_switcher_action_style(
-        theme,
-        title,
-        description,
-        switcher,
-        action_label,
-        on_action,
-        false,
-    )
-}
 
 pub fn view_with_switcher_action_style<'a, Message: Clone + 'a>(
     theme: Theme,

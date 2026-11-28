@@ -84,10 +84,10 @@ MemonBooks/
 ├── configs/               app.rs (paths), environment.rs, theme/font-scale preference files
 ├── frontend/
 │   ├── components/        every style and reusable widget (see design.md)
-│   ├── views/             screens: accounting, auth, dashboard, hr, inventory, pos, reports, sales, settings
-│   ├── i18n/              en/ur/ar stubs (one line each)
-│   └── resources/         SVG/PNG
-├── assets/fonts/          Geist (Latin), Lucide
+│   ├── views/             screens: accounting (maintain/, general ledger), auth, dashboard, hr, inventory, pos, reports, search, settings, setup, workflows (the 14 documents)
+│   └── i18n/              en/ur/ar stubs (one line each)
+├── assets/                fonts/ (Geist, Lucide), logo/ (mark and wordmark SVG)
+├── tools/artifact-render/ Node script that renders the design artifact for comparison
 ├── packaging/             linux/flatpak, macos, windows (no business logic)
 ├── tests/                 integration tests per domain + style_consistency + workflows.rs
 └── docs/                  this documentation, user guide, design reference images
@@ -153,7 +153,7 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx)   // may call serv
 pub fn view(state: &State, theme: Theme) -> Element<'_, Message>
 ```
 
-`App::update` maps wrapper messages (for example `Message::Login(login_view::Message)`) to the view's `update`; `App::view` renders the login screen when there is no session, the forced password-change screen when `must_change_password` is set, otherwise sidebar + the active route. Routes are listed in `NAV_ITEMS`: Home, Accounting, Maintain, New Journal Entry, Journal Entries, Trial Balance, Fixed Assets, Tax Rates, Ledger Invoices / Bills, Products, Employees, Expenses, Point of Sale, Reports, Settings, Companies, Switch User, Users.
+`App::update` maps wrapper messages (for example `Message::Login(login_view::Message)`) to the view's `update`; `App::view` renders the login screen when there is no session, the forced password-change screen when `must_change_password` is set, otherwise the sidebar, top bar and the active route, with dialogs, drawers and the command palette pushed as layers. Routes come from `NAV_GROUPS`: Overview (Dashboard, General Ledger, Advanced Search), Sales, Purchases and Money (the 14 documents), Contacts & Banking (Customers, Vendors, Bank Accounts, Chart of Accounts), Inventory (Items, Warehouses, Stores, Units, Categories), HR & Payroll (Employees, HR Admin), Business (Point of Sale, Reports, Business Setup, Settings, Companies). The keyboard subscription handles Ctrl/Cmd+K (palette) and Escape.
 
 Process-global UI state is limited to the font scale and window width (atomics in `font_scale.rs`) so size getters need no context.
 
@@ -185,7 +185,7 @@ sequenceDiagram
 
 ### 8.1 Document lifecycle (native workflows)
 
-The 23 `Kind`s in `backend/transactions/documents.rs` share one schema-driven model and storage (`workflow_*` tables, [database.md](database.md#611-native-document-workflows-2000)) behind `DocumentService`/`DocumentRepository`. **Status: backend Implemented and tested (`tests/workflows.rs`); no generic editor screen exists in the current `frontend/views/`** – the only view that calls `DocumentService` is the dashboard (read-only summary). The Maintain screen uses the typed party/banking/warehouse/accounting services instead. Master kinds (Account, Vendor, Item, Customer, Location) can be imported from CSV/XLSX through `DocumentService::import`, but no view calls it yet.
+The 23 `Kind`s in `backend/transactions/documents.rs` share one schema-driven model and storage (`workflow_*` tables, [database.md](database.md#611-native-document-workflows-2000)) behind `DocumentService`/`DocumentRepository`. **Status: Implemented.** `frontend/views/workflows/workflow_view.rs` is the one list, form and preview for all 14 document routes (Quotation to Return, the five money kinds, purchases), with Load Template, Archive, Unpost/Reverse and editable numbers; the backend is tested in `tests/workflows.rs` and `tests/flows.rs`. Master kinds (Account, Vendor, Item, Customer, Location) can be imported from CSV/XLSX through `DocumentService::import`, but no view calls it yet.
 
 ```mermaid
 flowchart LR
@@ -233,24 +233,20 @@ flowchart LR
 
 | Area | Domain module(s) | Service | Repository | View(s) |
 |------|------------------|---------|------------|---------|
-| Chart of accounts, journal, GL, TB | `accounting/`, `transactions/` | `accounting_service` | `accounting_repository` | `maintain/chart_of_accounts_view`, `journal_entry(ies)_view`, `ledger_view`, `trial_balance_view` |
-| Parties | `parties/` | `party_service` (+ `purchase_service` / `sales_service` for ledgers) | `party_repository` | `maintain/vendors_view`, `maintain/customers_view` |
-| Maintain hub | – | – | – | `maintain/maintain_view` switches between Chart of Accounts, Customers, Vendors, Bank Accounts, Warehouses |
-| Banking | `banking/` | `banking_service` | `banking_repository` | `maintain/bank_of_accounts_view` |
-| Inventory & warehouses | `inventory/`, `warehouse_layout/` | `inventory_service`, `warehouse_layout/service` | `inventory_repository`, `warehouse_layout/repository` | `inventory/products_view`, `maintain/warehouse_view` |
-| Sales / POS | `sales/`, `pos/` | `sales_service` | `sales_repository` | `sales/invoices_view`, `pos/pos_view` |
-| Purchases | `purchases/` | `purchase_service` | `purchase_repository` | `inventory/bills_view` |
-| Document workflows | `transactions/documents` | `document_service` | `document_repository` | `dashboard_view` (read-only) |
-| Expenses | `expenses/` | `expense_service` | `expense_repository` | `hr/expenses_view` |
-| Fixed assets | `fixed_assets/` | `fixed_asset_service` | `fixed_asset_repository` | `accounting/fixed_assets_view` |
-| Tax | `tax/` | `tax_service` | `tax_repository` | `accounting/tax_rates_view` |
-| HR / payroll | `hr/` | `organization_service`, `document_service.generate_payroll` | `organization_repository` | `hr/employees_view` |
+| Chart of accounts, GL, trial balance | `accounting/`, `transactions/` | `accounting_service` | `accounting_repository` | `accounting/maintain/chart_of_accounts_view`, `accounting/general_ledger_view`, `accounting/trial_balance_view` |
+| Parties | `parties/` | `party_service` | `party_repository` | `accounting/maintain/customers_view`, `vendors_view` |
+| Banking | `banking/` | `banking_service` | `banking_repository` | `accounting/maintain/bank_accounts_view` |
+| Inventory and warehouses | `inventory/`, `warehouse_layout/`, `master_lists/` | `inventory_service`, `warehouse_layout/service` | `inventory_repository`, `warehouse_layout/repository` | `inventory/items_view`, `lists_view` (Stores, Units, Categories), `warehouses_view`, `warehouse_stock_view`, `setup/master_list_view` |
+| Documents (14 kinds), templates, numbering | `transactions/documents`, `reports/template_design`, `settings/numbering` | `document_service` | `document_repository` | `workflows/workflow_view`, `settings/templates_view` |
+| Dashboard, search, reports | `reports/` | `report_service` | (reads via accounting/party repos) | `dashboard/dashboard_view`, `search/advanced_search_view`, `reports/*` |
+| POS | `pos/` | `sales_service` | `sales_repository` | `pos/pos_view` |
+| Business Setup (tax, fixed assets, ...) | `setup_lists/`, `tax/`, `fixed_assets/` | `tax_service`, `fixed_asset_service` | `tax_repository`, `fixed_asset_repository` | `setup/setup_lists_view` |
+| HR and payroll | `hr/` | `hr_service`, `hr_admin_store`, `organization_service` | `organization_repository` | `hr/hr_admin_view`, `hr_pages`, `portal_view` |
 | Organisation | `organization/` | `organization_service` | `organization_repository` | `settings/companies_view` |
-| Users / auth | `core/` | `auth_service` | `user_repository` | `auth/*`, `settings/users_view` |
-| Reports | `reports/` | `report_service` | (reads via accounting/party repos) | `reports/reports_view`, `dashboard_view` |
-| Backup | `backup/` | – | – | none yet |
+| Users, auth, settings | `core/`, `settings/` | `auth_service` | `user_repository` | `auth/*`, `settings/settings_view`, `system_settings_view`, `users_view` |
+| Backup | `backup/` | - | - | none yet |
 
-Empty or stub modules (single comment line or `// TODO`): `services/api.rs`, `services/commands.rs`, `services/transaction_service.rs`, `core/telemetry.rs`, `audit/activity_logs.rs`, `audit/change_history.rs`, all of `backend/settings/*` except `mod.rs`, `frontend/i18n/*`, and the `frontend/components` stubs `modal`, `dialogs`, `confirmation`.
+Empty or stub modules (single comment line or `// TODO`): `services/api.rs`, `services/commands.rs`, `services/transaction_service.rs`, `core/telemetry.rs`, `audit/activity_logs.rs`, `audit/change_history.rs`, all of `backend/settings/*` except `mod.rs`, `frontend/i18n/*`, (the old `frontend/components` stubs were removed).
 
 ## 10. Cross-cutting concerns
 
@@ -272,6 +268,15 @@ Empty or stub modules (single comment line or `// TODO`): `services/api.rs`, `se
 | `seed_demo_data` | `src/bin/seed_demo_data.rs` | fill the configured DB with `DEMO-` data through the services |
 | `clear_demo_data` | `src/bin/clear_demo_data.rs` | remove it |
 | `native_ui_check` | `src/bin/native_ui_check.rs` | render real widgets against an in-memory DB for visual checks; never opens a user's DB |
+
+### Screenshots and artifact comparison
+
+The UI is held to the design artifact `docs/artifact-design/Memonbooks.html` by rendering both and comparing:
+
+* **The artifact:** `tools/artifact-render/render.js` (Playwright; set `CHROME=` to use an installed browser) reads a jobs file and writes one PNG per job, with dark/light, layout, collapsed sidebar and `frame:WxH` for tablet and phone.
+* **The app:** built with `--features screenshot`, `src/shot.rs` drives the real window through a jobs file (`MB_JOBS`) and writes PNGs to `MB_SHOT` using `iced::window::screenshot`; a job may carry scripts such as `setup:N`, `report:GROUP:REPORT` or `palette` to open a tab, dialog or palette.
+* Both use the same job names so the pairs line up. Commands and job format are in [debugging.md](debugging.md#7-ui-problems); the per-screen record of what matches and what differs is [redesign-progress.md](redesign-progress.md); the deliberate differences are in [design.md](design.md#intentional-differences-from-the-artifact).
+* Tests guard the rest: `tests/style_consistency` (no literals outside `components/`), view-construction tests in `src/main.rs`, and `tests/flows.rs` for end-to-end document flows.
 
 Packaging manifests: `packaging/linux/flatpak/` (manifest, `.desktop`, metainfo), `packaging/macos/` (Info.plist, entitlements, icns), `packaging/windows/` (AppxManifest, assets, ico). The Flatpak manifest itself says it has not been built in the author's environment.
 

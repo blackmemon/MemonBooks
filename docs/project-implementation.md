@@ -79,7 +79,7 @@ Lines of Rust (approximate, `wc -l`): the largest files are the Maintain views (
 
 Module groups ([architecture.md](architecture.md#3-source-layout)): `backend/` (domain, services, repositories), `database/`, `configs/`, `frontend/components` (≈ 50 files), `frontend/views`, `tests/`.
 
-Stubs (empty or single-line files) are intentional placeholders from the frozen scaffold: `services/api.rs`, `commands.rs`, `transaction_service.rs`, `core/telemetry.rs`, `audit/activity_logs.rs`, `audit/change_history.rs`, `settings/*`, `frontend/i18n/*`, `components/modal.rs`, `dialogs.rs`, `confirmation.rs`, and the empty inventory view files.
+Stubs (empty or single-line files) are intentional placeholders from the frozen scaffold: `services/api.rs`, `commands.rs`, `transaction_service.rs`, `core/telemetry.rs`, `audit/activity_logs.rs`, `audit/change_history.rs`, `settings/*`, `frontend/i18n/*`. The unused `frontend/components` stubs and old views were removed in the Part 3 cleanup.
 
 ## 5. Recently completed work
 

@@ -519,39 +519,6 @@ fn render_with<'a, Message: Clone + 'a>(
         .into()
 }
 
-/// The pixel width a [`view_with_frozen_header`] table renders at when
-/// every visible column has a [`Length::Fixed`] width -- lets a caller
-/// wrap the table in a container of exactly this width before putting
-/// it in a horizontally-scrolling container, so the table keeps this
-/// size instead of its columns compressing to fit whatever space
-/// happens to be available. Columns with a non-fixed width (e.g.
-/// `FillPortion`) don't contribute a measurable amount and are
-/// effectively counted as zero-width.
-pub fn frozen_header_row_width(
-    columns: &[ColumnDef],
-    visible_columns: &[bool],
-    has_selection: bool,
-) -> f32 {
-    let is_visible = |index: usize| visible_columns.get(index).copied().unwrap_or(true);
-    let mut segments = 0usize;
-    let mut total = 2.0 * spacing::MD;
-    if has_selection {
-        total += 24.0;
-        segments += 1;
-    }
-    for (index, column_def) in columns.iter().enumerate() {
-        if !is_visible(index) {
-            continue;
-        }
-        if let Length::Fixed(width) = column_def.width {
-            total += width;
-        }
-        segments += 1;
-    }
-    total += PRIMARY_ACTION_WIDTH + 32.0;
-    segments += 2;
-    total + segments.saturating_sub(1) as f32 * spacing::MD
-}
 
 // Must match the outer card's own radius (`states::RADIUS_LG`) -- see
 // `table_style::header_row`'s doc comment for why a mismatch (or an
@@ -839,15 +806,18 @@ fn cell_view<'a, Message: 'a>(theme: Theme, cell: Cell) -> Element<'a, Message> 
             .color(theme.text_primary())
             .into(),
         Cell::Strong(value) => text(value)
+            .wrapping(iced::widget::text::Wrapping::None)
             .size(typography::label())
             .font(fonts::SEMIBOLD)
             .color(theme.text_primary())
             .into(),
         Cell::Money { text: value, negative } => text(value)
+            .wrapping(iced::widget::text::Wrapping::None)
             .size(typography::label())
             .color(if negative { theme.negative_front() } else { theme.text_primary() })
             .into(),
         Cell::Date(value) => text(value)
+            .wrapping(iced::widget::text::Wrapping::None)
             .size(typography::label())
             .color(theme.neutral_front())
             .into(),

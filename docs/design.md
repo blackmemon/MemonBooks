@@ -1,6 +1,6 @@
 # MemonBooks – UI Design Standard
 
-This document is the documented UI standard for MemonBooks. It describes what the code in `frontend/components/` actually contains, plus the colour palette supplied by the product owner and where the code still differs from it.
+This document is the documented UI standard for MemonBooks. It describes what the code in `frontend/components/` actually contains. The source of truth for the look is the artifact `docs/artifact-design/Memonbooks.html`; the app is built to match it, and the remaining differences are listed in [section 11](#intentional-differences-from-the-artifact).
 
 Related documents: [README](../README.md) · [PRD](prd.md) · [Architecture](architecture.md) · [Feature development](feature-development.md) · [Testing & QA](testing-qa.md)
 
@@ -33,10 +33,10 @@ These rules are enforced partly by review and partly by the regression test `tes
 | 4 | **Icons only via `icons.rs`.** Each icon is a named constant holding one Lucide code point, drawn with `icons::icon(..)`; never with the text font. | `icons.rs` unit tests check each glyph exists in the font |
 | 5 | **Font family is named only in `fonts.rs`.** | `only_fonts_rs_names_a_font_family` |
 | 6 | **Row-snap card lists.** Card grids scroll by whole rows through `row_snap.rs`, so a card is never cut at the top or bottom. | `row_snap.rs` |
-| 7 | **Shared page card.** Vendors, Bank Accounts and Warehouses build their page with `panels::page_card` (one outer rounded card: header, body, optional footer). | `vendors_bank_accounts_and_warehouses_build_their_page_with_the_shared_page_card` |
+| 7 | **Shared list page.** Every list screen (documents, customers, vendors, items, setup lists, ...) is built with `list_page` (title block, one-row toolbar, table card, footer) and `tabs::segmented`; screens do not assemble their own page chrome. | `bank_accounts_build_their_page_with_the_shared_list_toolbar` and review |
 | 8 | **Responsive breakpoints come from `spacing.rs`** (`BREAKPOINT_NARROW`, `BREAKPOINT_WIDE`, `BREAKPOINT_XWIDE`); pages never hard-code widths. | `spacing::layout_class` |
 | 9 | **Type scale comes from `typography.rs`**; sizes are never typed inline. | `tests/style_consistency` |
-| 10 | **No popups.** Create, edit and detail flows use a side panel or a full detail page with a **Back** button. (Native OS file dialogs for import/attach are the only external windows.) | Convention. `modal.rs`, `dialogs.rs` and `confirmation.rs` are unused stubs (`// TODO`) |
+| 10 | **Dialogs, drawers and pages as in the artifact.** Details open in the 480 px record drawer (`record_drawer`) or a full-page preview (`record_preview`) with a Back button; Add/Edit forms are the artifact's centred dialog (`dialogs::form`) or a form page; confirmations (delete, unpost, reverse, log out) use `confirmation::dialog`; information dialogs use `dialogs::info`. Native OS file dialogs (`rfd`) serve import, attach and logo pictures. | Convention; every dialog sits on `topbar::scrim` |
 | 11 | **Field names written once.** Vendor columns, bank fields and warehouse fields are each written in exactly one constant array. | `*_field_names_are_written_only_in_*` tests |
 | 12 | **Money is never `f32`/`f64`.** Display only; values are `rust_decimal::Decimal` (stored as TEXT in SQLite). | `PROJECT_SPEC.md`, [database.md](database.md) |
 
@@ -84,7 +84,7 @@ Controls grow with the type scale through `spacing::grown(base)`.
 
 Spacing tokens (`spacing.rs`) are the artifact's `--sp-*`: 1, 2, 4, 5, 6, 8, 10, 12, 14, 16, 18, 20, 24, 30, 32, 40 (`SPACE_n`; `XS`/`SM`/`MD`/`LG`/`XL` = 4/8/16/24/32).
 
-Fixed sizes from the artifact: `TOP_BAR_HEIGHT` 64 (`.hd`, `.sbh`), `CONTROL_HEIGHT` 36 (`.btn`, `.inp`), `CONTROL_HEIGHT_SM` 32, `TABLE_ROW_HEIGHT` 65 (`--rowh`), `TABLE_HEADER_HEIGHT` 36, `CARD_PAD` 20 (`--pad`), `SEARCH_WIDTH` 288, side drawer `side_panel::WIDTH` 360, sidebar `SIDEBAR_WIDTH` 260 / `SIDEBAR_COLLAPSED_WIDTH` 68, `AVATAR_SIZE` 32, `ICON_BOX_SIZE` 40.
+Fixed sizes from the artifact: `TOP_BAR_HEIGHT` 64 (`.hd`, `.sbh`), `CONTROL_HEIGHT` 36 (`.btn`, `.inp`), `CONTROL_HEIGHT_SM` 32, `TABLE_ROW_HEIGHT` 65 (`--rowh`), `TABLE_HEADER_HEIGHT` 36, `CARD_PAD` 20 (`--pad`), `SEARCH_WIDTH` 288, record drawer 480 (`record_drawer`), sidebar `SIDEBAR_WIDTH` 260 / `SIDEBAR_COLLAPSED_WIDTH` 68, `AVATAR_SIZE` 32, `ICON_BOX_SIZE` 40.
 
 Radii (`states.rs`): `RADIUS_BOX` 4 (`--r-4`), `RADIUS_BADGE` 5, `RADIUS_SM` 6 (badges), `RADIUS_MD` 8 (buttons, inputs, nav rows), `RADIUS_LG` 14 (cards, tables, dialogs), `RADIUS_PILL` 999.
 
@@ -131,9 +131,11 @@ Unit tests in `colors.rs` lock every value above and the WCAG ratios (text 7:1, 
 * **Buttons** (`button.rs`): `primary` (`.btn`), `neutral`/`secondary` (`.btn.sec`), `outlined` (`.btn.out`), `plain` (`.btn.gh`/`.sq`), `destructive`/`negative` (`.btn.des`), `positive`, `nav_item` (`.ni`); radius 8, disabled 50 %.
 * **Inputs** (`inputs.rs`, `dropdown.rs`, `search.rs`): `--card` fill, 1 px `--bd`, radius 8; focus 2 px `--pri-ink`.
 * **Tables** (`data_table.rs`, `table.rs`): 36 px header with a rule, 65 px rows, 60 % dividers, 55 % `--mut` hover, 16 px checkbox, solid status pills, 32 px initials avatars.
-* **Cards and pages** (`panels.rs`): `card`/`flat_card` (`.card`), `page` (`.ph`), `section_card` (`.ch`/`.cb`), `auth_card` (centred sign-in card).
-* **Tabs** (`tabs.rs`): underline tabs (`.utabs`).
-* **Side drawer** (`side_panel.rs`): 360 px, `--pop` fill.
+* **Cards and pages** (`panels.rs`, `card_blocks.rs`): `card`/`flat_card` (`.card`), `page` (`.ph`), `section_card` (`.ch`/`.cb`), `auth_card` (centred sign-in card); `card_blocks` has the card head, field, check field, card table, KV and item cards shared by Search, General Ledger and Reports.
+* **List pages** (`list_page.rs`, `tabs::segmented`): title block, one-row wrapping toolbar (`bar` / `bar_ext`), flat 40 px table card, footer with the Rows selector.
+* **Tabs** (`tabs.rs`): underline tabs (`.utabs`) and the segmented control.
+* **Drawers, previews and dialogs** (`record_drawer.rs`, `record_preview.rs`, `dialogs.rs`, `confirmation.rs`): see section 7.
+* **Top bar** (`topbar.rs`): breadcrumb, global search / command palette (Ctrl+K), bell, avatar menu, scrim and popover helpers.
 * **Sidebar** (`sidebar.rs`): 260/68 px rail with a 64 px header, 36 px nav rows, user row and collapse button in the footer.
 * **Scrollbars** (`scrollbar::style`): transparent rail, `--mfg` thumb.
 
@@ -147,43 +149,43 @@ flowchart LR
     C --> H[Page header]
     C --> T[Toolbar / filters]
     C --> B[Body: table or row-snap cards]
-    C --> F[Footer: pagination / counts]
-    C -. side panel .-> P[Side panel<br/>add / edit]
+    C --> F[Footer: Rows selector / counts]
+    C -. drawer .-> P[Record drawer<br/>details / edit]
 ```
 
-The sidebar (`sidebar.rs`) is a full-height rail (see section 6): a 64 px brand header, a scrolling navigation list (primary routes, divider, secondary routes), then the user row, theme toggle and collapse button. The artifact's top bar (global search, notifications) is not built: the app has neither feature. Routes are listed in `src/main.rs` (`NAV_ITEMS`).
+The sidebar (`sidebar.rs`) is a full-height rail: a 64 px brand header (wordmark), collapsible groups (Overview, Sales, Purchases, Money, Contacts & Banking, Inventory, HR & Payroll, Business), user row and collapse button. The top bar (`topbar.rs`) carries the breadcrumb, search, bell and avatar. Six layouts exist (Default, Compact, Mini, Top Nav, Hybrid, Floating); under 1024 px the sidebar becomes a drawer behind the menu button. Routes and groups are `NAV_GROUPS` in `src/main.rs`.
 
 ### 7.2 Page header
 
-`page_header.rs`: title and description on the left, search box and the primary action button ("+ Add …") on the right. The search box shrinks to `SEARCH_MIN_WIDTH` (140) and buttons never narrower than `BUTTON_MIN_WIDTH` (72), so labels never wrap. Variants exist with a view switcher and with a custom action style. `page_header::detail` is the header of a detail page and carries the **Back** button (`icons::ARROW_LEFT`).
+`page_header.rs` is the title row of non-list pages (title and description on the left, actions on the right); `page_header::detail` carries the **Back** button (`icons::ARROW_LEFT`). List screens use `list_page::title_block` instead.
 
 ### 7.3 Toolbar
 
-`toolbar.rs` (`view`, `list_toolbar`, `card_header`, `filter_bar`): status filter chips with counts (`filter_count` size), column chooser, reset and export buttons, sized to `toolbar::control_height()`.
+`list_page::bar` / `bar_ext` is the artifact's one-row toolbar (search box, filters, Columns, Export, primary action). It always wraps and never squeezes into vertical text. `toolbar.rs` (`view`, `card_header`, `filter_bar`) holds the status-chip toolbar still used by a few pages.
 
 ### 7.4 Table
 
-`table.rs` / `data_table.rs`: bordered rounded card (`RADIUS_LG`), header row with sortable headings (`sort_header`), 65 px rows rendered as buttons for hover feedback, 1 px dividers, optional select-box column (44 px) and action column (48 px) with a kebab menu. A header aligned above a scrolled body reserves `SCROLLBAR_WIDTH` on its right.
+`data_table.rs` (flat tables, 40 px rows, sortable headings, `ColumnDef::right()`, `Cell::strong` / `Cell::money`, per-row action buttons, scrolls sideways under 1180 px) on top of `table.rs` (the lower-level grid, also used by card tables).
 
-### 7.5 Card list (row-snap)
+### 7.5 Card grids
 
-Vendors, Bank Accounts and Warehouses show cards in a grid (3/2/1 columns). `row_snap::RowSnap` keeps `first_row` in page state; mouse wheel, trackpad and the scrollbar all move whole rows (`Scroll::Lines`, `Scroll::Pixels`, `Scroll::ToRow`, 40 px of trackpad = one notch). The grid is drawn in a bounded-height `responsive` region between toolbar and footer, inside `panels::page_card(theme, header, body, footer)`.
+Stores, Item Categories, Bank Accounts and Employees ("Meet the team") show picture/tile cards (`tile_card.rs`, `bank_card.rs`, `employee_card.rs`); `row_snap::RowSnap` scrolls a grid by whole rows so a card is never cut.
 
-### 7.6 Side panel
+### 7.6 Drawer, preview, form
 
-`side_panel.rs` (`card`, `split`) places the add/edit form next to the list on Medium and Wide pages (see [section 4](#4-spacing-radii-and-responsive-breakpoints)); on Narrow pages the panel replaces the list. Forms use `forms.rs`, `input_field.rs`, `dropdown.rs`, `datepicker.rs`.
+`record_drawer::details` (480 px drawer with tabs) and `record_drawer::form` (Add/Edit) are shared by every master list; `record_preview` is the full-page preview (profile card, balance card, tabs, T-account). Documents have their own form page (`workflows/workflow_view.rs`). A view that needs an overlay exposes `overlay(&State, Theme)` and `src/main.rs` pushes it as a layer.
 
 ### 7.7 Detail page with Back
 
-A full-page view (for example a warehouse layout) uses `page_header::detail` with a Back button; Back returns to the list with its state (filters, `RowSnap` position) intact.
+A full-page view (preview, warehouse layout, employee profile) has a Back button; Back returns to the list with its state intact.
 
-### 7.8 No popups
+### 7.8 Narrow screens
 
-Results and errors are shown inline in the page or panel (`state.message` / `state.error` in the views), not in a modal. No view uses `modal`, `dialogs` or `confirmation`. Native OS file pickers (`rfd`) are used for import and attachments.
+Under 1024 px the sidebar is a drawer and the page gutter is 16 px; stat cards are 2 across under 1180 px and 1 under 540 px; toolbars wrap and flat tables scroll sideways.
 
 ## 8. Component catalogue
 
-`frontend/components/` contains: `badges`, `borders`, `bulk_action_bar`, `button`, `calendar`, `checkbox`, `colors`, `combobox`, `confirmation`, `data_table`, `datepicker`, `dialogs`, `dropdown`, `font_scale`, `fonts`, `forms`, `frames`, `headers`, `icons`, `input_field`, `inputs`, `labels`, `list`, `loading`, `menu`, `modal`, `notification`, `page_header`, `pagination`, `panels`, `radiobutton`, `row_snap`, `scrollbar`, `search`, `section_heading`, `separators`, `shadows`, `sidebar`, `side_panel`, `spacing`, `states`, `statusbar`, `table`, `tabs`, `textbox`, `theme`, `toolbar`, `tooltip`, `tree`, `typography`.
+`frontend/components/` contains: `appearance`, `attendance_grid`, `badges`, `bank_card`, `borders`, `bulk_action_bar`, `button`, `calendar`, `card_blocks`, `checkbox`, `colors`, `confirmation`, `data_table`, `datepicker`, `dialogs`, `dropdown`, `employee_card`, `flow_row`, `font_scale`, `fonts`, `headers`, `icons`, `inputs`, `labels`, `list_page`, `logo`, `notification`, `page_header`, `panels`, `pos_counter`, `record_drawer`, `record_preview`, `row_snap`, `scrollbar`, `search`, `section_heading`, `shadows`, `sidebar`, `spacing`, `states`, `table`, `tabs`, `template_paper`, `tile_card`, `toolbar`, `topbar`, `typography`. Every file is used by a view or another component; unused stubs and old-design helpers were removed in the Part 3 cleanup.
 
 ## 9. Accessibility
 
@@ -220,7 +222,7 @@ Notes: hairline borders (`--bd`) are decorative and fall below 3:1 in both theme
 
 ### 9.2 Other accessibility facts
 
-* Text size can be changed by the user (Small … Extra Large) and grows with the window width; controls grow with it (`spacing::grown`).
+* Text size can be changed by the user (Small … Extra Large); controls grow with it (`spacing::grown`). The window width does not change type.
 * Status pills combine a solid colour with the status word (no dot), as in the artifact.
 * Disabled controls stay readable (opacity 0.45 light, 0.65 dark).
 * There is no screen-reader integration: iced 0.13 does not expose an accessibility tree. This is a platform limitation, not a project decision.
@@ -228,13 +230,7 @@ Notes: hairline borders (`--bd`) are decorative and fall below 3:1 in both theme
 
 ## 10. Keyboard support
 
-**There is no application-level key handler.** The code contains no `keyboard::on_key_press`, no `Key::` matching and no keyboard subscription in `src/main.rs` or `frontend/` (the only `subscription` is in the test-only binary `native_ui_check`). Consequences:
-
-* No shortcuts (save, new, search, close panel, navigate list).
-* No documented or tested Tab order. Whatever iced 0.13 provides by default for focused `text_input` widgets (typing, caret, selection, clipboard) works; focus traversal of other widgets was not verified.
-* Enter-to-submit: `on_submit` is set in only one place in `frontend/`.
-
-Treat keyboard accessibility as **Planned**.
+The only application-level shortcuts are in `MemonBooks::subscription` (`src/main.rs`): **Ctrl/Cmd+K** opens the command palette and **Escape** closes the open dialog, drawer, menu or palette. There are no other shortcuts (save, new, navigate list), no documented Tab order, and `on_submit` is set in few places. Treat the rest of keyboard accessibility as **Planned**.
 
 ## 11. Known limitations
 
@@ -243,18 +239,32 @@ Treat keyboard accessibility as **Planned**.
 | **Geist has no Urdu/Arabic glyphs** | The embedded Geist files cover Latin scripts only. Urdu and Arabic text would render as missing glyphs or a system fallback. `frontend/i18n/{en,ur,ar}.rs` are one-line stubs, so no translated UI exists yet. |
 | **No Rupee sign (₹ U+20B9, or Pakistani Rupee ₨ U+20A8) glyph** | Not present in the Latin subset. Currency is shown by code (for example `PKR`, `USD`) or text, never by the symbol. |
 | No right-to-left layout | iced 0.13 has no RTL layout support. |
-| Light-theme `primary` (`#51A2FF`) has 2.64:1 contrast against white | See [section 9](#9-accessibility). |
-| Dark theme still contains `PLACEHOLDER` tokens | See [section 6](#6-palette-vs-code). |
+
+
 | Live OS theme switching is not supported | Theme is detected at launch only (`dark-light` offers a one-shot `detect()`); use the manual toggle. |
 
 ### Intentional differences from the artifact
 
-- **Fixed assets (Business Setup):** once a fixed asset's purchase is posted, its cost and purchase date are locked. The artifact lets them be edited at any time because it posts nothing; the app posts a journal entry for the purchase, and editing the cost or date afterwards would leave that entry wrong. A wrong asset is corrected by disposing of it and adding it again.
+The app is checked against the artifact screen by screen (method in [debugging.md](debugging.md), per-screen record in [redesign-progress.md](redesign-progress.md)). These differences are deliberate, because the app is a working accounting engine and the artifact is a mock-up:
+
+- **Users & Roles tab is permission-gated.** It is hidden unless the signed-in user has `users.manage`; for anyone else Settings opens on Config Lists. The artifact shows it to everybody.
+- **Fixed assets (Business Setup):** once an asset's purchase is posted, its cost and purchase date are locked, because the app posts a journal entry for the purchase and editing it afterwards would leave that entry wrong (the artifact posts nothing). A wrong asset is disposed of (written off, cannot return) and added again.
+- **Tax is not split on the Sale Invoice ledger entry.** The posted entry does not post tax to a separate tax account (see CHANGELOG).
+- **Trade documents:** Discount is a percentage everywhere; Price Type shows on sales documents only; Rejected is Received less Accepted; links, second addresses and references stay in the engine but are hidden on the form. The document Number is an editable box on drafts (prefilled with the next number, blank refused) and stays unique per company (`UNIQUE(company_id, number)`); the artifact is unique per kind.
+- **Money documents (Cash/Bank Receipts and Payments, Journal Vouchers):** the form shows only Receipt Type, account, reference and narration (cheque fields for a cheque Bank Payment), with Narration per line.
+- **Dates:** date fields are pickers (`datepicker`) that open inline in the form, not as a native popup; General Ledger and a few filters take text dates (`YYYY-MM-DD`).
+- **Logo image** is a PNG/JPEG copied to the uploads directory and **stored by path** (the artifact stores a data URL); exports carry the path.
+- **Payroll run status is a tracker.** Draft, Pending Approval, Approved, Posted and Paid record the steps and post no journal; the payroll documents still post as before. The payslip preview is monospace text, not the artifact's earnings/deductions tables, and the payroll table is the document list, not per-employee lines.
+- **Vendors:** the old vendor fields (type, website, shipping address, payment method, description, custom fields, attachments) are no longer shown or edited; they stay in the database untouched.
+- **Warehouses:** old bins and placements stay in the database but are not shown.
+- **Employees:** names in the HR team table do not open the profile; there are no Show status / Pay salaries from fields.
+- **Point of Sale:** the artifact has no terminal or account picker, so the first terminal and the Sales/Cash/Tax Payable accounts are used by default, and a gear button opens a Session settings dialog.
+- **Audit Log** has no integrity-hash column; Settings has no retention/backup form (Compliance only shows the read-only Data retention table).
+- **Top Nav** wordmark is 7 px high on purpose; on a phone the top bar follows the artifact's CSS (bell and avatar run past the edge, as there).
+- **Narrow viewports** (tablet, phone) and the Hybrid and Floating layouts follow the artifact's CSS and markup, not a picture, because the render tool cannot shrink the artifact's frame.
 
 ## 12. Open questions
 
-1. The artifact's top bar (global search, notifications bell, user menu) has no matching feature in the app; build it or leave the page headers as the only top row?
-2. The artifact's primary colour is a neutral grey (`#4E4E52`); it also lets the user pick another primary (`--pri-default`). Should a primary colour picker be added to Settings?
-3. `modal.rs`, `dialogs.rs` and `confirmation.rs` are `// TODO` stubs that no view uses (the artifact has a dialog, `.dlg`); build them if a confirmation flow is wanted.
-4. Is a build with Urdu/Arabic coverage (or a second bundled font) planned? Which Rupee representation should be used?
-5. Which keyboard shortcuts and tab order are required (Planned)?
+1. The artifact's primary colour is a neutral grey (`#4E4E52`); it also lets the user pick another primary (`--pri-default`). Should a primary colour picker be added to Settings?
+2. Is a build with Urdu/Arabic coverage (or a second bundled font) planned? Which Rupee representation should be used?
+3. Which keyboard shortcuts and tab order are required (Planned)?

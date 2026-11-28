@@ -338,6 +338,12 @@ fn script(app: &mut MemonBooks, s: &str) {
         "confirm" => app.update(Message::Workflow(
             memonbooks::frontend::views::workflows::workflow_view::Message::Delete(0),
         )),
+        "dlg" => match s.split(':').nth(1).unwrap_or("") {
+            "logout" => app.update(Message::Logout),
+            "unpost" => app.update(Message::Workflow(memonbooks::frontend::views::workflows::workflow_view::Message::Unpost)),
+            "reverse" => app.update(Message::Workflow(memonbooks::frontend::views::workflows::workflow_view::Message::Reverse)),
+            _ => {}
+        },
         "palette" => app.update(Message::OpenPalette),
         "notif" => app.update(Message::ToggleNotifications),
         "user" => app.update(Message::ToggleUserMenu),

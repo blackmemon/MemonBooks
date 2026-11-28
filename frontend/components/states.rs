@@ -1,4 +1,3 @@
-pub const CONTENT_MARGIN_FRACTION: f32 = 0.005;
 /// `--r-6`: badges.
 pub const RADIUS_SM: f32 = 6.0;
 /// `--r-8`: buttons, inputs, nav rows.
@@ -14,9 +13,7 @@ pub const RADIUS_BOX: f32 = 4.0;
 /// Floating sidebar corner (`--r-16`).
 pub const RADIUS_FLOAT: f32 = 16.0;
 pub const RADIUS_PILL: f32 = 999.0;
-pub const SELECTED_ALPHA: f32 = 0.14;
 pub const TINTED_PANEL_ALPHA: f32 = 0.08;
-pub const TABLE_ROW_HOVER_ALPHA: f32 = 0.5;
 pub const STYLES_BORDER_WIDTH_ALPHA: f32 = 1.0;
 pub const TEXTBOX_SELECTION_TINT_ALPHA: f32 = 0.25;
 /// Disabled controls are drawn at this fraction of their normal opacity.

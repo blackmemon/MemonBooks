@@ -5,48 +5,8 @@ use iced::widget::{button, column, container, row, text, Space};
 use iced::{Alignment, Background, Border, Color, Element, Length, Theme as IcedTheme};
 
 use crate::frontend::components::colors::Theme;
-use crate::frontend::components::{fonts, icons, spacing, typography};
+use crate::frontend::components::{fonts, spacing, typography};
 
-/// A tab strip whose tabs each lead with an icon; the active tab is bold
-/// in `--fg` over an underline. `items` are `(glyph, label)`.
-pub fn icon_bar<'a, Message: Clone + 'a>(
-    theme: Theme,
-    items: &'a [(&'static str, &'static str)],
-    active: usize,
-    on_select: impl Fn(usize) -> Message + 'a,
-) -> Element<'a, Message> {
-    let mut strip = row![].spacing(spacing::SPACE_20).align_y(Alignment::Center);
-    for (index, (glyph, label)) in items.iter().enumerate() {
-        let selected = index == active;
-        let color = text_color(theme, selected);
-        let mut label_text = text(*label).size(typography::label()).color(color);
-        if selected {
-            label_text = label_text.font(fonts::MEDIUM);
-        }
-        let content = row![
-            icons::icon(glyph).size(typography::label()).color(color),
-            label_text
-        ]
-        .spacing(spacing::SPACE_6)
-        .align_y(Alignment::Center);
-        strip = strip.push(
-            column![
-                button(content)
-                    .style(tab_button(theme))
-                    .padding([spacing::SPACE_10, spacing::SPACE_4])
-                    .on_press(on_select(index)),
-                container(Space::with_height(Length::Fixed(
-                    spacing::TAB_UNDERLINE_HEIGHT
-                )))
-                .width(Length::Fill)
-                .style(underline(theme, selected)),
-            ]
-            .spacing(spacing::SPACE_2)
-            .width(Length::Shrink),
-        );
-    }
-    strip.into()
-}
 
 /// A strip of text tabs (`.utabs`): each label with an optional count badge,
 /// the active one over a 2 px underline. `items` are `(label, count)`.
@@ -115,6 +75,7 @@ pub fn segmented<'a, Message: Clone + 'a>(
             None => label.clone(),
         };
         let mut content = text(caption)
+            .wrapping(iced::widget::text::Wrapping::None)
             .size(typography::small())
             .color(text_color(theme, selected));
         if selected {

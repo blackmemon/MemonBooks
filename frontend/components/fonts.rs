@@ -39,13 +39,7 @@ pub const ICONS_TTF: &[u8] = include_bytes!("../../assets/fonts/lucide.ttf");
 /// each one once at startup.
 pub const EMBEDDED: [&[u8]; 5] = [REGULAR_TTF, MEDIUM_TTF, SEMIBOLD_TTF, BOLD_TTF, ICONS_TTF];
 
-pub fn button_size() -> f32 {
-    super::typography::label()
-}
 
-pub fn label_size() -> f32 {
-    super::typography::label()
-}
 
 /// The brand marks (`logo.rs`) are embedded here with the fonts, the one
 /// place that embeds binary assets.

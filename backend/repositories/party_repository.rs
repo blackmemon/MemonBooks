@@ -114,10 +114,40 @@ pub const MIGRATIONS: &[Migration] = &[Migration {
             size_bytes    INTEGER NOT NULL DEFAULT 0
         );
     ",
+}, Migration {
+    // The customer profile of the master list: company, contact person,
+    // mailing address, notes, opening balance and the day it was added.
+    version: 906,
+    name: "customer_profile_fields",
+    sql: "
+        ALTER TABLE customers ADD COLUMN company_name TEXT;
+        ALTER TABLE customers ADD COLUMN contact_person TEXT;
+        ALTER TABLE customers ADD COLUMN mailing_address TEXT;
+        ALTER TABLE customers ADD COLUMN notes TEXT;
+        ALTER TABLE customers ADD COLUMN opening_balance TEXT NOT NULL DEFAULT '0';
+        ALTER TABLE customers ADD COLUMN created_on TEXT;
+        UPDATE customers SET created_on = date('now') WHERE created_on IS NULL;
+    ",
+}, Migration {
+    // The vendor profile of the master list, like customers' (906): contact
+    // person, notes, credit limit, opening balance and the day it was added.
+    version: 907,
+    name: "vendor_master_list_fields",
+    sql: "
+        ALTER TABLE vendors ADD COLUMN contact_person TEXT;
+        ALTER TABLE vendors ADD COLUMN notes TEXT;
+        ALTER TABLE vendors ADD COLUMN credit_limit TEXT NOT NULL DEFAULT '0';
+        ALTER TABLE vendors ADD COLUMN opening_balance TEXT NOT NULL DEFAULT '0';
+        ALTER TABLE vendors ADD COLUMN created_on TEXT;
+        UPDATE vendors SET created_on = date('now') WHERE created_on IS NULL;
+    ",
 }];
 
+/// Every customer column `map_customer` reads, in its order.
+const CUSTOMER_COLUMNS: &str = "id, company_id, name, email, phone, tax_id, credit_limit, payment_terms_days, is_active, reference_code, company_name, contact_person, mailing_address, notes, opening_balance, created_on";
+
 /// Every vendor column `map_vendor` reads, in its order.
-const VENDOR_COLUMNS: &str = "id, company_id, name, email, phone, tax_id, payment_terms_days, is_active, reference_code, vendor_type, company_name, website, mailing_address, shipping_address, payment_method, description";
+const VENDOR_COLUMNS: &str = "id, company_id, name, email, phone, tax_id, payment_terms_days, is_active, reference_code, vendor_type, company_name, website, mailing_address, shipping_address, payment_method, description, contact_person, notes, credit_limit, opening_balance, created_on";
 
 #[derive(Clone)]
 pub struct PartyRepository {
@@ -135,8 +165,9 @@ impl PartyRepository {
         customer.validate()?;
         self.db.with_connection(|conn| {
             conn.execute(
-                "INSERT INTO customers (company_id, name, email, phone, tax_id, credit_limit, payment_terms_days, is_active, reference_code)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO customers (company_id, name, email, phone, tax_id, credit_limit, payment_terms_days, is_active, reference_code,
+                 company_name, contact_person, mailing_address, notes, opening_balance, created_on)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                 params![
                     customer.company_id,
                     customer.name,
@@ -147,6 +178,12 @@ impl PartyRepository {
                     customer.payment_terms_days,
                     customer.is_active,
                     customer.reference_code,
+                    customer.company_name,
+                    customer.contact_person,
+                    customer.mailing_address,
+                    customer.notes,
+                    customer.opening_balance.to_string(),
+                    customer.created_on.map(|d| d.to_string()),
                 ],
             )?;
             Ok(Customer {
@@ -159,8 +196,7 @@ impl PartyRepository {
     pub fn get_customer(&self, id: i64) -> AppResult<Customer> {
         self.db.with_connection(|conn| {
             conn.query_row(
-                "SELECT id, company_id, name, email, phone, tax_id, credit_limit, payment_terms_days, is_active, reference_code
-                 FROM customers WHERE id = ?1",
+                &format!("SELECT {CUSTOMER_COLUMNS} FROM customers WHERE id = ?1"),
                 params![id],
                 map_customer,
             )
@@ -171,10 +207,9 @@ impl PartyRepository {
 
     pub fn list_customers_for_company(&self, company_id: i64) -> AppResult<Vec<Customer>> {
         self.db.with_connection(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT id, company_id, name, email, phone, tax_id, credit_limit, payment_terms_days, is_active, reference_code
-                 FROM customers WHERE company_id = ?1 ORDER BY name",
-            )?;
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {CUSTOMER_COLUMNS} FROM customers WHERE company_id = ?1 ORDER BY id"
+            ))?;
             let rows = stmt.query_map(params![company_id], map_customer)?;
             rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
         })
@@ -188,7 +223,8 @@ impl PartyRepository {
         self.db.with_connection(|conn| {
             let affected = conn.execute(
                 "UPDATE customers SET name = ?1, email = ?2, phone = ?3, tax_id = ?4, credit_limit = ?5,
-                 payment_terms_days = ?6, is_active = ?7 WHERE id = ?8",
+                 payment_terms_days = ?6, is_active = ?7, company_name = ?9, contact_person = ?10,
+                 mailing_address = ?11, notes = ?12, opening_balance = ?13 WHERE id = ?8",
                 params![
                     customer.name,
                     customer.email,
@@ -198,6 +234,11 @@ impl PartyRepository {
                     customer.payment_terms_days,
                     customer.is_active,
                     id,
+                    customer.company_name,
+                    customer.contact_person,
+                    customer.mailing_address,
+                    customer.notes,
+                    customer.opening_balance.to_string(),
                 ],
             )?;
             if affected == 0 {
@@ -242,8 +283,9 @@ impl PartyRepository {
         self.db.with_transaction(|tx| {
             tx.execute(
                 "INSERT INTO vendors (company_id, name, company_name, email, phone, tax_id, payment_terms_days, is_active, reference_code, vendor_type,
-                 website, mailing_address, shipping_address, payment_method, description)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                 website, mailing_address, shipping_address, payment_method, description,
+                 contact_person, notes, credit_limit, opening_balance, created_on)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
                 params![
                     vendor.company_id,
                     vendor.name,
@@ -260,6 +302,11 @@ impl PartyRepository {
                     vendor.shipping_address,
                     vendor.payment_method,
                     vendor.description,
+                    vendor.contact_person,
+                    vendor.notes,
+                    vendor.credit_limit.to_string(),
+                    vendor.opening_balance.to_string(),
+                    vendor.created_on.map(|d| d.to_string()),
                 ],
             )?;
             let id = tx.last_insert_rowid();
@@ -289,7 +336,7 @@ impl PartyRepository {
     pub fn list_vendors_for_company(&self, company_id: i64) -> AppResult<Vec<Vendor>> {
         self.db.with_connection(|conn| {
             let mut stmt = conn.prepare(&format!(
-                "SELECT {VENDOR_COLUMNS} FROM vendors WHERE company_id = ?1 ORDER BY name"
+                "SELECT {VENDOR_COLUMNS} FROM vendors WHERE company_id = ?1 ORDER BY id"
             ))?;
             let rows = stmt.query_map(params![company_id], map_vendor)?;
             let mut vendors = rows
@@ -313,7 +360,8 @@ impl PartyRepository {
             let affected = tx.execute(
                 "UPDATE vendors SET name = ?1, company_name = ?2, email = ?3, phone = ?4, tax_id = ?5,
                  payment_terms_days = ?6, is_active = ?7, vendor_type = ?8, website = ?9, mailing_address = ?10,
-                 shipping_address = ?11, payment_method = ?12, description = ?13 WHERE id = ?14",
+                 shipping_address = ?11, payment_method = ?12, description = ?13, contact_person = ?15, notes = ?16,
+                 credit_limit = ?17, opening_balance = ?18 WHERE id = ?14",
                 params![
                     vendor.name,
                     vendor.company_name,
@@ -329,6 +377,10 @@ impl PartyRepository {
                     vendor.payment_method,
                     vendor.description,
                     id,
+                    vendor.contact_person,
+                    vendor.notes,
+                    vendor.credit_limit.to_string(),
+                    vendor.opening_balance.to_string(),
                 ],
             )?;
             if affected == 0 {
@@ -466,6 +518,17 @@ fn map_customer(row: &Row) -> rusqlite::Result<Customer> {
         payment_terms_days: row.get(7)?,
         is_active: row.get(8)?,
         reference_code: row.get(9)?,
+        company_name: row.get(10)?,
+        contact_person: row.get(11)?,
+        mailing_address: row.get(12)?,
+        notes: row.get(13)?,
+        opening_balance: row
+            .get::<_, String>(14)?
+            .parse()
+            .unwrap_or(rust_decimal::Decimal::ZERO),
+        created_on: row
+            .get::<_, Option<String>>(15)?
+            .and_then(|d| d.parse().ok()),
     })
 }
 
@@ -491,6 +554,11 @@ fn map_vendor(row: &Row) -> rusqlite::Result<Vendor> {
         // `load_vendor_children`) -- never part of this row.
         custom_fields: Vec::new(),
         attachments: Vec::new(),
+        contact_person: row.get(16)?,
+        notes: row.get(17)?,
+        credit_limit: row.get::<_, String>(18)?.parse().unwrap_or(rust_decimal::Decimal::ZERO),
+        opening_balance: row.get::<_, String>(19)?.parse().unwrap_or(rust_decimal::Decimal::ZERO),
+        created_on: row.get::<_, Option<String>>(20)?.and_then(|d| d.parse().ok()),
     })
 }
 
@@ -646,6 +714,37 @@ mod tests {
     }
 
     #[test]
+    fn a_customers_profile_fields_round_trip_through_create_update_and_list() {
+        use rust_decimal_macros::dec;
+        let (repo, company_id) = repo_with_company();
+        let mut customer = Customer::new(company_id, "Al-Noor Textiles");
+        customer.company_name = Some("Al-Noor Textiles (Pvt) Ltd".into());
+        customer.contact_person = Some("Ahmed Raza".into());
+        customer.mailing_address = Some("Shahrah-e-Faisal, Karachi".into());
+        customer.notes = Some("Pays on the 5th".into());
+        customer.opening_balance = dec!(1250.50);
+        let created = repo.create_customer(&customer).unwrap();
+
+        let fetched = repo.get_customer(created.id.unwrap()).unwrap();
+        assert_eq!(fetched.company_name.as_deref(), Some("Al-Noor Textiles (Pvt) Ltd"));
+        assert_eq!(fetched.contact_person.as_deref(), Some("Ahmed Raza"));
+        assert_eq!(fetched.mailing_address.as_deref(), Some("Shahrah-e-Faisal, Karachi"));
+        assert_eq!(fetched.notes.as_deref(), Some("Pays on the 5th"));
+        assert_eq!(fetched.opening_balance, dec!(1250.50));
+        assert_eq!(fetched.created_on, customer.created_on, "the day it was added is kept");
+
+        let mut edited = fetched.clone();
+        edited.contact_person = Some("Sara Khan".into());
+        edited.opening_balance = dec!(0);
+        repo.update_customer(&edited).unwrap();
+        let listed = repo.list_customers_for_company(company_id).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].contact_person.as_deref(), Some("Sara Khan"));
+        assert_eq!(listed[0].opening_balance, dec!(0));
+        assert_eq!(listed[0].created_on, customer.created_on, "an edit does not move the day it was added");
+    }
+
+    #[test]
     fn delete_customer_removes_an_unreferenced_customer() {
         let (repo, company_id) = repo_with_company();
         let created = repo
@@ -766,6 +865,10 @@ mod tests {
         vendor.shipping_address = Some("Dock 4, Port Qasim".into());
         vendor.payment_method = Some("Cheque".into());
         vendor.description = Some("Office supplies\nand stationery".into());
+        vendor.contact_person = Some("Bilal Ahmed".into());
+        vendor.notes = Some("Net 30 only".into());
+        vendor.credit_limit = rust_decimal_macros::dec!(250000.50);
+        vendor.opening_balance = rust_decimal_macros::dec!(1200);
         vendor.custom_fields = vec![
             CustomField::new("NTN", "1234567-8"),
             CustomField::new("Region", "South"),

@@ -70,7 +70,35 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "products_barcode_column",
         sql: "ALTER TABLE products ADD COLUMN barcode TEXT;",
     },
+    Migration {
+        // The artifact's warehouse profile.
+        version: 1101,
+        name: "warehouse_profile_fields",
+        sql: "
+            ALTER TABLE warehouses ADD COLUMN warehouse_type TEXT NOT NULL DEFAULT 'Main';
+            ALTER TABLE warehouses ADD COLUMN manager TEXT;
+            ALTER TABLE warehouses ADD COLUMN contact_person TEXT;
+            ALTER TABLE warehouses ADD COLUMN phone TEXT;
+            ALTER TABLE warehouses ADD COLUMN email TEXT;
+            ALTER TABLE warehouses ADD COLUMN city TEXT;
+            ALTER TABLE warehouses ADD COLUMN notes TEXT;
+        ",
+    },
+    Migration {
+        // The artifact's item: a reorder level (low stock) and a wholesale price.
+        version: 1102,
+        name: "product_reorder_and_wholesale",
+        sql: "
+            ALTER TABLE products ADD COLUMN reorder_level TEXT NOT NULL DEFAULT '0';
+            ALTER TABLE products ADD COLUMN wholesale_price TEXT NOT NULL DEFAULT '0';
+        ",
+    },
 ];
+
+/// Every product column `map_product` reads, in its order.
+const PRODUCT_COLUMNS: &str = "id, company_id, sku, name, barcode, category_id, unit_of_measure, cost_price, sale_price, track_inventory, is_active, reorder_level, wholesale_price";
+/// Every warehouse column `map_warehouse` reads, in its order.
+const WAREHOUSE_COLUMNS: &str = "id, company_id, name, code, address, is_active, warehouse_type, manager, contact_person, phone, email, city, notes";
 
 #[derive(Clone)]
 pub struct InventoryRepository {
@@ -88,8 +116,8 @@ impl InventoryRepository {
         warehouse.validate()?;
         self.db.with_connection(|conn| {
             conn.execute(
-                "INSERT INTO warehouses (company_id, name, code, address, is_active) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![warehouse.company_id, warehouse.name, warehouse.code, warehouse.address, warehouse.is_active],
+                "INSERT INTO warehouses (company_id, name, code, address, is_active, warehouse_type, manager, contact_person, phone, email, city, notes) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![warehouse.company_id, warehouse.name, warehouse.code, warehouse.address, warehouse.is_active, warehouse.warehouse_type, warehouse.manager, warehouse.contact_person, warehouse.phone, warehouse.email, warehouse.city, warehouse.notes],
             )?;
             Ok(Warehouse { id: Some(conn.last_insert_rowid()), ..warehouse.clone() })
         })
@@ -98,7 +126,7 @@ impl InventoryRepository {
     pub fn list_warehouses_for_company(&self, company_id: i64) -> AppResult<Vec<Warehouse>> {
         self.db.with_connection(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, company_id, name, code, address, is_active FROM warehouses WHERE company_id = ?1 ORDER BY name",
+                &format!("SELECT {WAREHOUSE_COLUMNS} FROM warehouses WHERE company_id = ?1 ORDER BY id"),
             )?;
             let rows = stmt.query_map(params![company_id], map_warehouse)?;
             rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
@@ -112,8 +140,8 @@ impl InventoryRepository {
         })?;
         self.db.with_connection(|conn| {
             let affected = conn.execute(
-                "UPDATE warehouses SET name = ?1, code = ?2, address = ?3, is_active = ?4 WHERE id = ?5",
-                params![warehouse.name, warehouse.code, warehouse.address, warehouse.is_active, id],
+                "UPDATE warehouses SET name = ?1, code = ?2, address = ?3, is_active = ?4, warehouse_type = ?6, manager = ?7, contact_person = ?8, phone = ?9, email = ?10, city = ?11, notes = ?12 WHERE id = ?5",
+                params![warehouse.name, warehouse.code, warehouse.address, warehouse.is_active, id, warehouse.warehouse_type, warehouse.manager, warehouse.contact_person, warehouse.phone, warehouse.email, warehouse.city, warehouse.notes],
             )?;
             if affected == 0 {
                 return Err(AppError::NotFound(format!("warehouse {id} not found")));
@@ -173,8 +201,8 @@ impl InventoryRepository {
         product.validate()?;
         self.db.with_connection(|conn| {
             conn.execute(
-                "INSERT INTO products (company_id, sku, name, barcode, category_id, unit_of_measure, cost_price, sale_price, track_inventory, is_active)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                "INSERT INTO products (company_id, sku, name, barcode, category_id, unit_of_measure, cost_price, sale_price, track_inventory, is_active, reorder_level, wholesale_price)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![
                     product.company_id,
                     product.sku,
@@ -186,6 +214,8 @@ impl InventoryRepository {
                     product.sale_price.to_string(),
                     product.track_inventory,
                     product.is_active,
+                    product.reorder_level.to_string(),
+                    product.wholesale_price.to_string(),
                 ],
             )?;
             Ok(Product { id: Some(conn.last_insert_rowid()), ..product.clone() })
@@ -195,8 +225,7 @@ impl InventoryRepository {
     pub fn get_product(&self, id: i64) -> AppResult<Product> {
         self.db.with_connection(|conn| {
             conn.query_row(
-                "SELECT id, company_id, sku, name, barcode, category_id, unit_of_measure, cost_price, sale_price, track_inventory, is_active
-                 FROM products WHERE id = ?1",
+                &format!("SELECT {PRODUCT_COLUMNS} FROM products WHERE id = ?1"),
                 params![id],
                 map_product,
             )
@@ -212,8 +241,7 @@ impl InventoryRepository {
     ) -> AppResult<Option<Product>> {
         self.db.with_connection(|conn| {
             conn.query_row(
-                "SELECT id, company_id, sku, name, barcode, category_id, unit_of_measure, cost_price, sale_price, track_inventory, is_active
-                 FROM products WHERE company_id = ?1 AND barcode = ?2",
+                &format!("SELECT {PRODUCT_COLUMNS} FROM products WHERE company_id = ?1 AND barcode = ?2"),
                 params![company_id, barcode],
                 map_product,
             )
@@ -224,10 +252,7 @@ impl InventoryRepository {
 
     pub fn list_products_for_company(&self, company_id: i64) -> AppResult<Vec<Product>> {
         self.db.with_connection(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT id, company_id, sku, name, barcode, category_id, unit_of_measure, cost_price, sale_price, track_inventory, is_active
-                 FROM products WHERE company_id = ?1 ORDER BY sku",
-            )?;
+            let mut stmt = conn.prepare(&format!("SELECT {PRODUCT_COLUMNS} FROM products WHERE company_id = ?1 ORDER BY sku"))?;
             let rows = stmt.query_map(params![company_id], map_product)?;
             rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
         })
@@ -240,7 +265,7 @@ impl InventoryRepository {
             .ok_or_else(|| AppError::Validation("cannot update a product without an id".into()))?;
         self.db.with_connection(|conn| {
             let affected = conn.execute(
-                "UPDATE products SET sku = ?1, name = ?2, barcode = ?3, category_id = ?4, unit_of_measure = ?5, cost_price = ?6, sale_price = ?7, track_inventory = ?8, is_active = ?9
+                "UPDATE products SET sku = ?1, name = ?2, barcode = ?3, category_id = ?4, unit_of_measure = ?5, cost_price = ?6, sale_price = ?7, track_inventory = ?8, is_active = ?9, reorder_level = ?11, wholesale_price = ?12
                  WHERE id = ?10",
                 params![
                     product.sku,
@@ -253,6 +278,8 @@ impl InventoryRepository {
                     product.track_inventory,
                     product.is_active,
                     id,
+                    product.reorder_level.to_string(),
+                    product.wholesale_price.to_string(),
                 ],
             )?;
             if affected == 0 {
@@ -357,6 +384,18 @@ impl InventoryRepository {
         })
     }
 
+    /// Every movement in or out of one warehouse, oldest first.
+    pub fn list_movements_for_warehouse(&self, company_id: i64, warehouse_id: i64) -> AppResult<Vec<StockMovement>> {
+        self.db.with_connection(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, company_id, product_id, warehouse_id, movement_date, movement_type, quantity_delta, reference, transaction_id
+                 FROM stock_movements WHERE company_id = ?1 AND warehouse_id = ?2 ORDER BY movement_date, id",
+            )?;
+            let rows = stmt.query_map(params![company_id, warehouse_id], map_movement)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
+        })
+    }
+
     pub fn on_hand_quantity(
         &self,
         company_id: i64,
@@ -380,6 +419,13 @@ fn map_warehouse(row: &Row) -> rusqlite::Result<Warehouse> {
         code: row.get(3)?,
         address: row.get(4)?,
         is_active: row.get(5)?,
+        warehouse_type: row.get(6)?,
+        manager: row.get(7)?,
+        contact_person: row.get(8)?,
+        phone: row.get(9)?,
+        email: row.get(10)?,
+        city: row.get(11)?,
+        notes: row.get(12)?,
     })
 }
 
@@ -407,6 +453,8 @@ fn map_product(row: &Row) -> rusqlite::Result<Product> {
         sale_price: sale_price_text.parse().unwrap_or(Decimal::ZERO),
         track_inventory: row.get(9)?,
         is_active: row.get(10)?,
+        reorder_level: row.get::<_, String>(11)?.parse().unwrap_or(Decimal::ZERO),
+        wholesale_price: row.get::<_, String>(12)?.parse().unwrap_or(Decimal::ZERO),
     })
 }
 
@@ -584,6 +632,39 @@ mod tests {
 
         assert!(matches!(result, Err(AppError::Validation(_))));
         assert!(result.unwrap_err().to_string().contains("still referenced"));
+    }
+
+    #[test]
+    fn racks_fill_from_the_stock_held_and_the_setting_is_kept() {
+        use crate::backend::services::inventory_service::InventoryService;
+        use crate::backend::warehouse_layout::racks::{RackSetting, Status};
+        use crate::backend::warehouse_layout::repository::{self, WarehouseLayoutRepository};
+        let (repo, company_id) = repo_with_company();
+        repo.db.run_migrations(repository::MIGRATIONS).unwrap();
+        let mut low = Product::new(company_id, "ITM-001", "Lamp");
+        low.reorder_level = dec!(60);
+        low.cost_price = dec!(10);
+        let low = repo.create_product(&low).unwrap();
+        let ok = repo.create_product(&Product::new(company_id, "ITM-002", "Desk")).unwrap();
+        let warehouse = repo.create_warehouse(&Warehouse::new(company_id, "Main", "MAIN")).unwrap();
+        let wid = warehouse.id.unwrap();
+        for (p, q) in [(&low, dec!(50)), (&ok, dec!(250))] {
+            repo.record_movement(&StockMovement::new(company_id, p.id.unwrap(), wid, date(2026, 1, 1), MovementType::Purchase, q)).unwrap();
+        }
+        let layouts = WarehouseLayoutRepository::new(repo.db.clone());
+        assert_eq!(layouts.rack_setting(wid).unwrap(), RackSetting::default(), "no setting saved yet");
+        let setting = RackSetting { levels: 1, positions: 4, per_level: 2, qty_per: 100 };
+        layouts.save_rack_setting(wid, setting).unwrap();
+        assert!(layouts.save_rack_setting(wid, RackSetting { levels: 11, ..setting }).is_err());
+        let racks = InventoryService::new(repo.db.clone()).warehouse_racks(company_id).unwrap();
+        let info = &racks[0].info;
+        assert_eq!(racks[0].setting, setting);
+        assert_eq!((racks[0].stock_in, racks[0].stock_out), (dec!(300), dec!(0)), "50 lamps and 250 desks came in");
+        assert_eq!(racks[0].movements.len(), 2);
+        assert_eq!((info.full, info.part, info.empty, info.pct), (2, 2, 0, 100));
+        assert_eq!(info.value, dec!(500), "50 lamps at cost 10; desks cost nothing");
+        assert_eq!(info.lines[0].1, Status::Pending, "50 is below the reorder level of 60");
+        assert_eq!(info.lines[1].1, Status::Ok);
     }
 
     #[test]

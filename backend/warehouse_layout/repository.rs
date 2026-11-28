@@ -7,6 +7,7 @@ use rust_decimal::Decimal;
 
 use crate::backend::core::errors::{AppError, AppResult};
 use crate::backend::core::validation::Validate;
+use crate::backend::warehouse_layout::racks::RackSetting;
 use crate::backend::warehouse_layout::layout::{
     bin_label, Bin, BinContents, BinItem, WarehouseLayout, UNCATEGORIZED,
 };
@@ -44,6 +45,27 @@ pub const MIGRATIONS: &[Migration] = &[Migration {
             UNIQUE (bin_id, product_id)
         );
     ",
+}, Migration {
+    // 1811: the artifact's rack setting. Racks fill by themselves from the
+    // stock held, so a warehouse needs only its levels, positions, products
+    // per level and quantity per rack. Existing layouts carry over (lines
+    // become levels, the default bin capacity the quantity per rack); the
+    // old bins and placements stay as they are.
+    version: 1811,
+    name: "warehouse_rack_settings",
+    sql: "
+        CREATE TABLE warehouse_racks (
+            warehouse_id  INTEGER PRIMARY KEY REFERENCES warehouses(id),
+            levels        INTEGER NOT NULL,
+            positions     INTEGER NOT NULL,
+            per_level     INTEGER NOT NULL,
+            qty_per       INTEGER NOT NULL
+        );
+        INSERT INTO warehouse_racks (warehouse_id, levels, positions, per_level, qty_per)
+            SELECT warehouse_id, MIN(MAX(lines, 1), 10), MIN(MAX(positions, 1), 30), MIN(MAX(positions, 1), 30),
+                   MAX(CAST(COALESCE(default_capacity, 100) AS INTEGER), 1)
+            FROM warehouse_layouts;
+    ",
 }];
 
 #[derive(Clone)]
@@ -54,6 +76,32 @@ pub struct WarehouseLayoutRepository {
 impl WarehouseLayoutRepository {
     pub fn new(db: Database) -> Self {
         Self { db }
+    }
+
+    /// The rack setting of a warehouse; the default when none was saved.
+    pub fn rack_setting(&self, warehouse_id: i64) -> AppResult<RackSetting> {
+        self.db.with_connection(|conn| {
+            let found = conn
+                .query_row(
+                    "SELECT levels, positions, per_level, qty_per FROM warehouse_racks WHERE warehouse_id = ?1",
+                    params![warehouse_id],
+                    |r| Ok(RackSetting { levels: r.get(0)?, positions: r.get(1)?, per_level: r.get(2)?, qty_per: r.get(3)? }),
+                )
+                .optional()?;
+            Ok(found.unwrap_or_default())
+        })
+    }
+
+    pub fn save_rack_setting(&self, warehouse_id: i64, setting: RackSetting) -> AppResult<()> {
+        setting.check().map_err(AppError::Validation)?;
+        self.db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO warehouse_racks (warehouse_id, levels, positions, per_level, qty_per) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (warehouse_id) DO UPDATE SET levels = excluded.levels, positions = excluded.positions, per_level = excluded.per_level, qty_per = excluded.qty_per",
+                params![warehouse_id, setting.levels, setting.positions, setting.per_level, setting.qty_per],
+            )?;
+            Ok(())
+        })
     }
 
     pub fn get_layout(&self, warehouse_id: i64) -> AppResult<Option<WarehouseLayout>> {

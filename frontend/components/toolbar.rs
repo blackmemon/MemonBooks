@@ -38,7 +38,7 @@ pub fn view<'a, Message: Clone + 'a>(
     let mut tab_row = row![].spacing(spacing::LG).align_y(Alignment::Center);
     for (index, label) in tab_labels.iter().enumerate() {
         let active = index == active_tab;
-        let font = if active { fonts::BOLD } else { fonts::DEFAULT };
+        let font = if active { fonts::MEDIUM } else { fonts::DEFAULT };
         let tab = column![
             button(
                 text(*label)
@@ -63,7 +63,7 @@ pub fn view<'a, Message: Clone + 'a>(
         .on_input(on_search_change)
         .padding([spacing::SM, spacing::SPACE_12])
         .size(typography::label())
-        .width(Length::Fixed(220.0));
+        .width(Length::Fixed(spacing::SEARCH_WIDTH));
 
     let filters_button = button(text(filters_label).size(typography::label()))
         .padding([spacing::SM, spacing::SPACE_14])
@@ -148,16 +148,16 @@ pub fn list_toolbar<'a, Message: Clone + 'a>(
     let reset_button = button(
         text("Reset All")
             .size(typography::label())
-            .font(fonts::BOLD),
+            .font(fonts::MEDIUM),
     )
     .padding([spacing::SM, spacing::SPACE_14])
     .style(button_style::neutral(theme))
     .on_press(on_reset_all);
-    let columns_button = button(text("Columns").size(typography::label()).font(fonts::BOLD))
+    let columns_button = button(text("Columns").size(typography::label()).font(fonts::MEDIUM))
         .padding([spacing::SM, spacing::SPACE_14])
         .style(button_style::neutral(theme))
         .on_press(on_toggle_columns);
-    let export_button = button(text("Export").size(typography::label()).font(fonts::BOLD))
+    let export_button = button(text("Export").size(typography::label()).font(fonts::MEDIUM))
         .padding([spacing::SM, spacing::SPACE_14])
         .style(button_style::neutral(theme))
         .on_press(on_export);

@@ -7,11 +7,18 @@ use crate::backend::transactions::{transaction::Transaction, transaction_engine}
 use crate::database::database::{Database, Migration};
 use rusqlite::{params, Connection, OptionalExtension};
 use rust_decimal::Decimal;
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    version: 2000,
-    name: "native_document_workflows",
-    sql: include_str!("../../database/migrations/2000_native_workflows.sql"),
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 2000,
+        name: "native_document_workflows",
+        sql: include_str!("../../database/migrations/2000_native_workflows.sql"),
+    },
+    Migration {
+        version: 2001,
+        name: "workflow_documents_archived",
+        sql: "ALTER TABLE workflow_documents ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;",
+    },
+];
 #[derive(Clone)]
 pub struct DocumentRepository {
     db: Database,
@@ -33,6 +40,19 @@ impl DocumentRepository {
     }
     pub fn new(db: Database) -> Self {
         Self { db }
+    }
+    /// `(transaction id, document id, document number)` of every document that
+    /// has posted to the ledger -- the dashboard names an entry after it.
+    pub fn posted_numbers(&self, company: i64) -> AppResult<Vec<(i64, i64, String)>> {
+        self.db.with_connection(|c| {
+            let mut q = c.prepare(
+                "SELECT transaction_id, id, number FROM workflow_documents WHERE company_id=? AND transaction_id IS NOT NULL",
+            )?;
+            let rows = q
+                .query_map(params![company], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
     }
     pub fn list(&self, company: i64, kind: Kind) -> AppResult<Vec<Document>> {
         self.db.with_connection(|c| {
@@ -60,12 +80,12 @@ impl DocumentRepository {
  if previous.revision!=d.revision{return invalid("Record changed since opening; reload before saving");}
  if previous.kind!=d.kind{return invalid("Cannot change document kind");}d.number=previous.number;}
  if d.kind==Kind::Payroll {let duplicate:i64=tx.query_row("SELECT count(*) FROM workflow_documents d JOIN workflow_fields e ON e.document_id=d.id AND e.row_no=-1 AND e.name='Employee' JOIN workflow_fields p ON p.document_id=d.id AND p.row_no=-1 AND p.name='Period' WHERE d.company_id=?1 AND d.kind='Payroll' AND e.value=?2 AND p.value=?3 AND d.id!=?4",params![d.company_id,d.get("Employee"),d.get("Period"),d.id.unwrap_or(0)],|r|r.get(0))?;if duplicate>0{return invalid("Payroll already exists for this employee and period");}}
- let id=if let Some(id)=d.id{id}else{tx.execute("INSERT INTO workflow_documents(company_id,kind,number,status) VALUES (?,?,NULL,?)",params![d.company_id,d.kind.label(),d.status])?;let id=tx.last_insert_rowid();d.number=format!("{}-{}-{id:06}",d.kind.prefix(),chrono::Utc::now().format("%Y"));id};
+ let id=if let Some(id)=d.id{id}else{tx.execute("INSERT INTO workflow_documents(company_id,kind,number,status) VALUES (?,?,NULL,?)",params![d.company_id,d.kind.label(),d.status])?;let id=tx.last_insert_rowid();d.number=next_number(tx,d.company_id,d.kind)?;id};
  if let Some(t)=posting{if t.company_id!=d.company_id{return invalid("Wrong posting company");}let period=tx.query_row("SELECT id,name,start_date,end_date,status FROM fiscal_periods WHERE company_id=?1 AND start_date<=?2 AND end_date>=?2 ORDER BY id LIMIT 1",params![d.company_id,t.transaction_date],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,chrono::NaiveDate>(2)?,r.get::<_,chrono::NaiveDate>(3)?,r.get::<_,String>(4)?))).optional()?.ok_or_else(||AppError::Validation("No fiscal period covers the posting date".into()))?;let mut p=FiscalPeriod::new(d.company_id,period.1,period.2,period.3);p.id=Some(period.0);p.status=FiscalPeriodStatus::parse(&period.4).ok_or_else(||AppError::Validation("Invalid period status".into()))?;transaction_engine::validate_for_posting(t,&p)?;
  for line in &t.lines{let valid:i64=tx.query_row("SELECT count(*) FROM accounts WHERE id=? AND company_id=? AND status='Active'",params![line.account_id,d.company_id],|r|r.get(0))?;if valid!=1{return invalid("Posting account must be active and belong to this company");}}
  let mut t=t.clone();t.description=Some(format!("{} — {}",d.number,d.get("Notes/Memo")));let transaction_id=AccountingRepository::insert_transaction_and_lines(tx,&t)?;d.transaction_id=Some(transaction_id);post_subledger(tx,&d,id,transaction_id)?;
  }else if (d.status=="Posted"&&d.kind.posts())||d.status=="Paid"{return invalid("This status requires a balanced accounting posting");}
- tx.execute("UPDATE workflow_documents SET number=?,status=?,transaction_id=?,revision=revision+1,modified_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?",params![d.number,d.status,d.transaction_id,id])?;
+ tx.execute("UPDATE workflow_documents SET number=?,status=?,transaction_id=?,archived=?,revision=revision+1,modified_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?",params![d.number,d.status,d.transaction_id,d.archived as i64,id])?;
  super::master_profiles::sync(tx,&mut d)?;
  tx.execute("DELETE FROM workflow_fields WHERE document_id=?",[id])?;for (row,f) in std::iter::once((-1,&d.fields)).chain(d.lines.iter().enumerate().map(|(i,f)|(i as i64,f))){for(k,v)in f{tx.execute("INSERT INTO workflow_fields(document_id,row_no,name,value) VALUES (?,?,?,?)",params![id,row,k,v])?;}}
  tx.execute("DELETE FROM workflow_attachments WHERE document_id=?",[id])?;for path in &d.attachments{tx.execute("INSERT INTO workflow_attachments(document_id,path) VALUES (?,?)",params![id,path])?;}
@@ -73,6 +93,84 @@ impl DocumentRepository {
  d.id=Some(id);d.revision+=1;Ok(d)
  })
     }
+    /// One record by id.
+    pub fn get(&self, company: i64, id: i64) -> AppResult<Document> {
+        self.db.with_connection(|c| read(c, company, id))
+    }
+
+    /// Takes a posted record back to Draft after its ledger entry has been
+    /// reversed: the party sub-ledger rows it made are removed, the payments
+    /// it allocated are given back, and its stock effect is recomputed.
+    pub fn mark_unposted(&self, company: i64, id: i64) -> AppResult<Document> {
+        self.db.with_transaction(|tx| {
+            let mut d = read(tx, company, id)?;
+            let transaction_id = d.transaction_id.ok_or_else(|| {
+                AppError::Validation("This record has no posting to undo".into())
+            })?;
+            for table in ["receivables", "payables"] {
+                let mut q = tx.prepare(&format!(
+                    "SELECT entry_id, amount FROM workflow_allocations WHERE document_id=?1 AND subledger='{table}'"
+                ))?;
+                let given: Vec<(i64, String)> = q
+                    .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<Result<_, _>>()?;
+                for (entry, amount) in given {
+                    let paid: String = tx.query_row(
+                        &format!("SELECT amount_paid FROM {table} WHERE id=?1"),
+                        [entry],
+                        |r| r.get(0),
+                    )?;
+                    let paid = paid.parse::<Decimal>().unwrap_or_default()
+                        - amount.parse::<Decimal>().unwrap_or_default();
+                    tx.execute(
+                        &format!("UPDATE {table} SET amount_paid=?1 WHERE id=?2"),
+                        params![paid.max(Decimal::ZERO).to_string(), entry],
+                    )?;
+                }
+                tx.execute(
+                    &format!("DELETE FROM {table} WHERE transaction_id=?1"),
+                    [transaction_id],
+                )?;
+            }
+            tx.execute("DELETE FROM workflow_allocations WHERE document_id=?1", [id])?;
+            tx.execute("DELETE FROM workflow_credits WHERE transaction_id=?1", [transaction_id])?;
+            d.status = d.kind.statuses()[0].to_string();
+            d.transaction_id = None;
+            tx.execute(
+                "UPDATE workflow_documents SET status=?1, transaction_id=NULL, revision=revision+1,
+                 modified_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?2",
+                params![d.status, id],
+            )?;
+            apply_stock(tx, &d, id)?;
+            d.revision += 1;
+            Ok(d)
+        })
+    }
+
+    /// Archives (or restores) records. Only the flag changes, so posted and
+    /// paid records can be archived too. Returns how many changed.
+    pub fn set_archived(&self, company: i64, ids: &[i64], archived: bool) -> AppResult<usize> {
+        self.db.with_transaction(|tx| {
+            let mut changed = 0;
+            for id in ids {
+                changed += tx.execute(
+                    "UPDATE workflow_documents SET archived=?1, modified_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE company_id=?2 AND id=?3 AND archived!=?1",
+                    params![archived as i64, company, id],
+                )?;
+            }
+            Ok(changed)
+        })
+    }
+
+    /// Ids of the ledger entries made by records of `kind`.
+    pub fn transactions_of(&self, company: i64, kind: Kind) -> AppResult<Vec<(i64, String)>> {
+        self.db.with_connection(|c| {
+            let mut q = c.prepare("SELECT transaction_id, status FROM workflow_documents WHERE company_id=?1 AND kind=?2 AND transaction_id IS NOT NULL")?;
+            let rows = q.query_map(params![company, kind.label()], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+    }
+
     pub fn delete(&self, company: i64, ids: &[i64]) -> AppResult<usize> {
         self.db.with_transaction(|tx| {
             for id in ids {
@@ -132,8 +230,21 @@ fn set_field(d: &mut Document, n: i64, k: String, v: String) {
         d.lines[n as usize].insert(k, v);
     }
 }
+/// The next document number: the kind's prefix and one more than the highest
+/// number in use, never below 1001 -- the artifact's `nextNo`.
+fn next_number(c: &Connection, company: i64, kind: Kind) -> AppResult<String> {
+    let prefix = format!("{}-", kind.prefix());
+    let mut q = c.prepare("SELECT number FROM workflow_documents WHERE company_id=? AND kind=? AND number IS NOT NULL")?;
+    let highest = q
+        .query_map(params![company, kind.label()], |r| r.get::<_, String>(0))?
+        .filter_map(Result::ok)
+        .filter_map(|n| n.strip_prefix(&prefix).and_then(|t| t.parse::<u64>().ok()))
+        .max()
+        .unwrap_or(0);
+    Ok(format!("{prefix}{}", highest.max(1000) + 1))
+}
 fn read(c: &Connection, company: i64, id: i64) -> AppResult<Document> {
-    let (kind,number,status,transaction_id,revision)=c.query_row("SELECT kind,number,status,transaction_id,revision FROM workflow_documents WHERE company_id=? AND id=?",params![company,id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<i64>>(3)?,r.get::<_,i64>(4)?)))?;
+    let (kind,number,status,transaction_id,revision,archived)=c.query_row("SELECT kind,number,status,transaction_id,revision,archived FROM workflow_documents WHERE company_id=? AND id=?",params![company,id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<i64>>(3)?,r.get::<_,i64>(4)?,r.get::<_,i64>(5)?)))?;
     let mut d = Document::new(
         company,
         Kind::parse(&kind).ok_or_else(|| AppError::Validation("Unknown document kind".into()))?,
@@ -143,6 +254,7 @@ fn read(c: &Connection, company: i64, id: i64) -> AppResult<Document> {
     d.status = status;
     d.transaction_id = transaction_id;
     d.revision = revision;
+    d.archived = archived != 0;
     d.lines.clear();
     let mut q = c.prepare(
         "SELECT row_no,name,value FROM workflow_fields WHERE document_id=? ORDER BY row_no",
@@ -173,14 +285,10 @@ pub fn linked_id(s: &str) -> AppResult<i64> {
 }
 fn apply_stock(tx: &rusqlite::Transaction, d: &Document, id: i64) -> AppResult<()> {
     use Kind::*;
-    let direction = match d.kind {
-        GoodsReceipt => Decimal::ONE,
-        DeliveryChallan => -Decimal::ONE,
-        SaleInvoice if d.get("Link to Delivery Challan").is_empty() => -Decimal::ONE,
-        SaleReturn if d.status == "Posted" => Decimal::ONE,
-        PurchaseReturn if d.status == "Posted" => -Decimal::ONE,
-        _ => Decimal::ZERO,
-    };
+    let direction = Decimal::from(d.kind.stock_direction(
+        &d.status,
+        !d.get("Link to Delivery Challan").is_empty() || !d.get("Link to GRN").is_empty(),
+    ));
     let reference = format!("workflow:{id}");
     tx.execute(
         "DELETE FROM stock_movements WHERE reference=?",
@@ -198,6 +306,7 @@ fn apply_stock(tx: &rusqlite::Transaction, d: &Document, id: i64) -> AppResult<(
     if valid != 1 {
         return invalid("Choose an active location in this company");
     }
+    let mut needed: Vec<(i64, Decimal)> = Vec::new();
     for l in &d.lines {
         let quantity = num(
             l,
@@ -225,6 +334,24 @@ fn apply_stock(tx: &rusqlite::Transaction, d: &Document, id: i64) -> AppResult<(
             Some(true) => {}
             None => return invalid("Choose an active item in this company"),
         };
+        if direction < Decimal::ZERO {
+            // Stock never goes below zero: what this record takes out, with what
+            // other records of the same item already take, must fit what is there.
+            let already: Decimal = needed.iter().filter(|(p, _)| *p == product).map(|(_, q)| *q).sum();
+            let mut q = tx.prepare("SELECT quantity_delta FROM stock_movements WHERE product_id=? AND warehouse_id=?")?;
+            let on_hand: Decimal = q
+                .query_map(params![product, warehouse], |r| r.get::<_, String>(0))?
+                .filter_map(Result::ok)
+                .filter_map(|t| t.parse::<Decimal>().ok())
+                .sum();
+            if on_hand - already - quantity < Decimal::ZERO {
+                let name: String = tx
+                    .query_row("SELECT name FROM products WHERE id=?", [product], |r| r.get(0))
+                    .unwrap_or_default();
+                return invalid(&format!("Not enough stock of {name}: {on_hand} on hand, {} needed.", already + quantity));
+            }
+            needed.push((product, quantity));
+        }
         tx.execute("INSERT INTO stock_movements(company_id,product_id,warehouse_id,movement_date,movement_type,quantity_delta,reference,transaction_id) VALUES (?,?,?,?,?,?,?,?)",params![d.company_id,product,warehouse,parse_date(d.get("Date"))?,if direction>Decimal::ZERO{"purchase"}else{"sale"},(quantity*direction).to_string(),reference,d.transaction_id])?;
     }
     Ok(())

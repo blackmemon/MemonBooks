@@ -63,13 +63,39 @@ impl AuthService {
     /// for why "no such user" and "wrong password" share one error.
     pub fn login_with_credentials(&self, username: &str, password: &str) -> AppResult<AuthOutcome> {
         let user = self.repo.find_user_by_username(username)?;
-        authenticate(user.as_ref(), password)
+        let outcome = authenticate(user.as_ref(), password);
+        match &outcome {
+            Ok(AuthOutcome::Authenticated(u)) => self.audit(u.id, "auth.sign_in", "", ""),
+            Ok(AuthOutcome::TwoFactorRequired(_)) => {}
+            Err(_) => self.audit(
+                user.as_ref().and_then(|u| u.id),
+                "auth.sign_in_failed",
+                username,
+                crate::backend::audit::security::LOCAL_ADDRESS,
+            ),
+        }
+        outcome
+    }
+
+    /// Writes a sign-in event to the audit log; never fails the sign-in.
+    fn audit(&self, user_id: Option<i64>, action: &str, entity_id: &str, detail: &str) {
+        crate::backend::audit::audit_logs::record_event(self.repo.database(), user_id, action, "", entity_id, detail);
     }
 
     /// Step two of login, only reached when `login_with_credentials`
     /// returned `TwoFactorRequired`.
     pub fn login_with_two_factor_code(&self, user: &User, code: &str) -> AppResult<User> {
-        verify_two_factor(user, code)
+        let result = verify_two_factor(user, code);
+        match &result {
+            Ok(u) => self.audit(u.id, "auth.sign_in", "", ""),
+            Err(_) => self.audit(
+                user.id,
+                "auth.sign_in_failed",
+                &user.username,
+                crate::backend::audit::security::LOCAL_ADDRESS,
+            ),
+        }
+        result
     }
 
     /// Verifies `current_password` against the stored hash, then hashes
@@ -174,6 +200,8 @@ impl AuthService {
         let password_hash = hash_password(&password)?;
         self.repo
             .reset_password_by_admin(target_user_id, &password_hash)?;
+        let target = self.repo.get_user(target_user_id).map(|u| u.display_name).unwrap_or_default();
+        crate::backend::audit::audit_logs::record_event(self.repo.database(), acting_user.id, "auth.password_reset", "", &target, "");
         Ok(password)
     }
 

@@ -173,6 +173,16 @@ pub struct CategoryTotal {
     pub bins: Vec<String>,
 }
 
+/// One product's pallet in a warehouse.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pallet {
+    pub product_id: i64,
+    pub level: u32,
+    pub number: String,
+    pub product: String,
+    pub quantity: Decimal,
+}
+
 /// A warehouse with its company, layout and every bin's contents.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WarehouseOverview {
@@ -239,6 +249,39 @@ impl WarehouseOverview {
         Fullness::of(self.total_quantity(), capacity)
     }
 
+    /// One pallet per product held, in the order the racks fill: the level
+    /// (line) of the first bin holding it, a pallet number, its name and the
+    /// quantity across all bins (the artifact's `whPallets`).
+    pub fn pallets(&self) -> Vec<Pallet> {
+        let mut out: Vec<Pallet> = Vec::new();
+        for contents in &self.bins {
+            for item in &contents.items {
+                match out.iter_mut().find(|p| p.product_id == item.product_id) {
+                    Some(pallet) => pallet.quantity += item.quantity,
+                    None => out.push(Pallet {
+                        product_id: item.product_id,
+                        level: contents.bin.line,
+                        number: format!("PL-{:04}", item.product_id),
+                        product: item.product_name.clone(),
+                        quantity: item.quantity,
+                    }),
+                }
+            }
+        }
+        out
+    }
+
+    /// `3 full · 2 not full · 7 empty · 42% of rack space used`.
+    pub fn racks_note(&self) -> String {
+        let full = self.full_bins();
+        let used = self.used_bins();
+        let not_full = used - full.min(used);
+        let empty = self.empty_bins();
+        let total = self.total_bins();
+        let pct = (used * 100 + total / 2).checked_div(total).unwrap_or(0);
+        format!("{full} full · {not_full} not full · {empty} empty · {pct}% of rack space used")
+    }
+
     pub fn has_stock(&self) -> bool {
         self.total_quantity() > Decimal::ZERO
     }
@@ -299,6 +342,26 @@ mod tests {
             category: category.map_or(UNCATEGORIZED.into(), |id| format!("Cat {id}")),
             quantity,
         }
+    }
+
+    #[test]
+    fn pallets_gather_a_product_across_bins_and_the_note_counts_racks() {
+        let overview = WarehouseOverview {
+            warehouse: Warehouse::new(1, "Main", "MAIN"),
+            company_name: "Acme".into(),
+            layout: Some(WarehouseLayout::new(1, 2, 2, Some(dec!(10)))),
+            bins: vec![
+                BinContents { bin: bin(1, 1, Some(dec!(10))), items: vec![item(None, "Widget", dec!(10))] },
+                BinContents { bin: bin(1, 2, Some(dec!(10))), items: vec![item(None, "Widget", dec!(4))] },
+                BinContents { bin: bin(2, 1, Some(dec!(10))), items: vec![] },
+                BinContents { bin: bin(2, 2, Some(dec!(10))), items: vec![] },
+            ],
+        };
+        let pallets = overview.pallets();
+        assert_eq!(pallets.len(), 1);
+        assert_eq!((pallets[0].level, pallets[0].quantity), (1, dec!(14)));
+        assert_eq!(pallets[0].number, "PL-0001");
+        assert_eq!(overview.racks_note(), "1 full · 1 not full · 2 empty · 50% of rack space used");
     }
 
     #[test]

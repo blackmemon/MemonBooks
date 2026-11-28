@@ -758,6 +758,43 @@ impl SalesRepository {
     ) -> AppResult<(PosSale, Transaction)> {
         sale.validate()?;
         let transaction = sale.build_transaction(payment_accounts)?;
+        // The sale is refused when stock is short at the terminal's warehouse.
+        let warehouse_id: i64 = self.db.with_connection(|c| {
+            Ok(c.query_row(
+                "SELECT warehouse_id FROM pos_terminals WHERE id=?1",
+                params![sale.terminal_id],
+                |r| r.get(0),
+            )?)
+        })?;
+        self.db.with_connection(|c| {
+            for line in &sale.lines {
+                let tracked: bool = c
+                    .query_row("SELECT track_inventory FROM products WHERE id=?1", params![line.product_id], |r| r.get(0))
+                    .unwrap_or(false);
+                if !tracked {
+                    continue;
+                }
+                let mut q = c.prepare("SELECT quantity_delta FROM stock_movements WHERE product_id=?1 AND warehouse_id=?2")?;
+                let on_hand: rust_decimal::Decimal = q
+                    .query_map(params![line.product_id, warehouse_id], |r| r.get::<_, String>(0))?
+                    .filter_map(Result::ok)
+                    .filter_map(|t| t.parse::<rust_decimal::Decimal>().ok())
+                    .sum();
+                let wanted: rust_decimal::Decimal = sale
+                    .lines
+                    .iter()
+                    .filter(|l| l.product_id == line.product_id)
+                    .map(|l| l.quantity)
+                    .sum();
+                if on_hand < wanted {
+                    return Err(AppError::Validation(format!(
+                        "Not enough stock of {}: {} on hand, {} needed.",
+                        line.description, on_hand, wanted
+                    )));
+                }
+            }
+            Ok(())
+        })?;
         let posted = self.accounting.post_transaction(&transaction)?;
 
         let sale_id = self.db.with_transaction(|tx| {
@@ -773,6 +810,17 @@ impl SalesRepository {
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                     params![sale_id, line.product_id, line.revenue_account_id, line.description, line.quantity.to_string(), line.unit_price.to_string(), line_number as i64],
                 )?;
+            }
+            for line in &sale.lines {
+                let tracked: bool = tx
+                    .query_row("SELECT track_inventory FROM products WHERE id=?1", params![line.product_id], |r| r.get(0))
+                    .unwrap_or(false);
+                if tracked {
+                    tx.execute(
+                        "INSERT INTO stock_movements(company_id,product_id,warehouse_id,movement_date,movement_type,quantity_delta,reference,transaction_id) VALUES (?1,?2,?3,?4,'sale',?5,?6,?7)",
+                        params![sale.company_id, line.product_id, warehouse_id, sale.sale_date, (-line.quantity).to_string(), format!("pos:{sale_id}"), posted.id],
+                    )?;
+                }
             }
             for payment in &sale.payments {
                 tx.execute(
@@ -1056,6 +1104,14 @@ mod tests {
             ))
             .unwrap();
 
+        db.with_connection(|c| {
+            c.execute(
+                "INSERT INTO stock_movements(company_id,product_id,warehouse_id,movement_date,movement_type,quantity_delta,reference) VALUES (?1,?2,?3,'2026-01-01','opening_stock','50','opening')",
+                rusqlite::params![company_id, product.id.unwrap(), warehouse.id.unwrap()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
         TestFixture {
             sales: SalesRepository::new(db),
             company_id,

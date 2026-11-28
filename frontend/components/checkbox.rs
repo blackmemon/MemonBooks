@@ -1,6 +1,6 @@
 use iced::widget::checkbox::{Status, Style};
 use iced::widget::{button, container, Space};
-use iced::{Background, Border, Color, Element, Length};
+use iced::{Background, Border, Element, Length};
 
 use crate::frontend::components::colors::Theme;
 use crate::frontend::components::states;
@@ -19,13 +19,10 @@ pub fn style(theme: Theme) -> impl Fn(&iced::Theme, Status) -> Style {
         let background = match (is_checked, is_disabled, is_hovered) {
             (_, true, _) => theme.neutral_bg(),
 
-            (true, false, true) => Color {
-                a: states::SOLID_BUTTON_HOVER_ALPHA,
-                ..theme.primary()
-            },
+            (true, false, true) => theme.primary_hover(),
 
             (true, false, false) => theme.primary(),
-            (false, false, true) => theme.surface_hover(),
+            (false, false, true) => theme.neutral_bg(),
             (false, false, false) => theme.surface(),
         };
 
@@ -42,7 +39,7 @@ pub fn style(theme: Theme) -> impl Fn(&iced::Theme, Status) -> Style {
             border: Border {
                 color: border_color,
                 width: 1.0,
-                radius: 2.0.into(),
+                radius: states::RADIUS_BOX.into(),
             },
             text_color: if is_disabled {
                 Some(theme.neutral_front())
@@ -73,14 +70,13 @@ impl CheckState {
     }
 }
 
-/// Width and height of the flat table indicator (the reference
-/// design's 26x12 `table_checkbox`).
-pub const INDICATOR_WIDTH: f32 = 26.0;
-pub const INDICATOR_HEIGHT: f32 = 15.0;
+/// Width and height of the table checkbox (`.cbx`, 16 px).
+pub const INDICATOR_WIDTH: f32 = 16.0;
+pub const INDICATOR_HEIGHT: f32 = 16.0;
 pub const COLUMN_WIDTH: f32 = 32.0;
 
-/// Flat pill-less indicator style: primary (#2C8FBD) when checked or
-/// partial, grey (#D1D5DB) when empty.
+/// Table checkbox: `--pri` when checked or partial, a `--bd` outline on
+/// `--card` when empty.
 fn indicator_style(
     theme: Theme,
     state: CheckState,
@@ -88,29 +84,28 @@ fn indicator_style(
     move |_iced_theme: &iced::Theme, status: button::Status| {
         let filled = state != CheckState::Unchecked;
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        let light = matches!(theme, Theme::Light);
-        let empty = if light {
-            Color::from_rgb8(0xD1, 0xD5, 0xDB)
-        } else {
-            theme.neutral_border()
-        };
-        let fill = if filled { theme.primary() } else { empty };
+        let fill = if filled { theme.primary() } else { theme.surface() };
         let background = if hovered && filled {
-            Color {
-                a: states::SOLID_BUTTON_HOVER_ALPHA,
-                ..fill
-            }
+            theme.primary_hover()
+        } else if hovered {
+            theme.neutral_bg()
         } else {
             fill
         };
-        let outline = if filled { theme.primary() } else { empty };
+        let outline = if filled {
+            theme.primary()
+        } else if hovered {
+            theme.neutral_border_hover()
+        } else {
+            theme.neutral_border()
+        };
         button::Style {
             background: Some(Background::Color(background)),
             text_color: theme.accent_front(),
             border: Border {
                 color: outline,
-                width: 0.0,
-                radius: 1.0.into(),
+                width: 1.0,
+                radius: states::RADIUS_BOX.into(),
             },
             shadow: iced::Shadow::default(),
         }
@@ -124,14 +119,22 @@ pub fn select_box<'a, M: Clone + 'a>(
     state: CheckState,
     on_press: M,
 ) -> Element<'a, M> {
-    container(
-        button(Space::new(Length::Fill, Length::Fill))
-            .width(Length::Fixed(INDICATOR_WIDTH))
-            .height(Length::Fixed(INDICATOR_HEIGHT))
-            .padding(0)
-            .style(indicator_style(theme, state))
-            .on_press(on_press),
-    )
-    .width(Length::Fixed(COLUMN_WIDTH))
-    .into()
+    container(inline_box(theme, state, on_press))
+        .width(Length::Fixed(COLUMN_WIDTH))
+        .into()
+}
+
+/// The indicator on its own, for a checkbox beside its label (`.cbx`).
+pub fn inline_box<'a, M: Clone + 'a>(
+    theme: Theme,
+    state: CheckState,
+    on_press: M,
+) -> Element<'a, M> {
+    button(Space::new(Length::Fill, Length::Fill))
+        .width(Length::Fixed(INDICATOR_WIDTH))
+        .height(Length::Fixed(INDICATOR_HEIGHT))
+        .padding(0)
+        .style(indicator_style(theme, state))
+        .on_press(on_press)
+        .into()
 }

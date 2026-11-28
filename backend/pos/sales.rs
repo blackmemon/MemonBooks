@@ -54,6 +54,10 @@ pub struct PosSale {
     pub lines: Vec<PosSaleLine>,
     pub payments: Vec<PosPayment>,
     pub transaction_id: Option<i64>,
+    /// The Output Tax account and the rate in percent; tax is posted as its
+    /// own line, on top of the line total.
+    pub tax_account_id: Option<i64>,
+    pub tax_rate: Decimal,
 }
 
 impl PosSale {
@@ -67,11 +71,23 @@ impl PosSale {
             lines: Vec::new(),
             payments: Vec::new(),
             transaction_id: None,
+            tax_account_id: None,
+            tax_rate: Decimal::ZERO,
         }
     }
 
     pub fn total(&self) -> Decimal {
         self.lines.iter().map(PosSaleLine::amount).sum()
+    }
+
+    /// Tax on the line total at `tax_rate`, to two places.
+    pub fn tax_amount(&self) -> Decimal {
+        (self.total() * self.tax_rate / Decimal::from(100)).round_dp(2)
+    }
+
+    /// What the customer pays: the lines plus tax.
+    pub fn total_due(&self) -> Decimal {
+        self.total() + self.tax_amount()
     }
 
     pub fn total_tendered(&self) -> Decimal {
@@ -109,6 +125,15 @@ impl PosSale {
             transaction.lines.push(TransactionLine {
                 description: Some(line.description.clone()),
                 ..TransactionLine::credit(line.revenue_account_id, line.amount())
+            });
+        }
+        if self.tax_amount() > Decimal::ZERO {
+            let account = self.tax_account_id.ok_or_else(|| {
+                AppError::Validation("choose the Output Tax account to post the tax".into())
+            })?;
+            transaction.lines.push(TransactionLine {
+                description: Some("Output tax".into()),
+                ..TransactionLine::credit(account, self.tax_amount())
             });
         }
 
@@ -151,10 +176,13 @@ impl Validate for PosSale {
         for payment in &self.payments {
             payment.validate()?;
         }
-        if self.total_tendered() != self.total() {
+        if self.tax_rate < Decimal::ZERO || self.tax_rate > Decimal::from(100) {
+            return Err(AppError::Validation("tax rate must be between 0 and 100".into()));
+        }
+        if self.total_tendered() != self.total_due() {
             return Err(AppError::Validation(format!(
                 "POS sale total {} does not match amount tendered {}",
-                self.total(),
+                self.total_due(),
                 self.total_tendered()
             )));
         }
@@ -215,5 +243,32 @@ mod tests {
         sale.payments
             .push(PosPayment::new(PaymentMethod::Card, dec!(40)));
         assert!(sale.validate().is_ok());
+    }
+
+    #[test]
+    fn tax_is_its_own_credit_line_on_top_of_the_lines() {
+        let mut sale = sale_with_line_and_payment();
+        let line_total = sale.total();
+        sale.tax_rate = dec!(10);
+        sale.tax_account_id = Some(99);
+        assert_eq!(sale.tax_amount(), (line_total * dec!(0.10)).round_dp(2));
+        sale.payments[0].amount = sale.total_due();
+        assert!(sale.validate().is_ok());
+        let t = sale.build_transaction(&[(PaymentMethod::Cash, 1)]).unwrap();
+        assert!(t.is_balanced());
+        let tax_line = t.lines.iter().find(|l| l.account_id == 99).unwrap();
+        assert_eq!(tax_line.credit, sale.tax_amount());
+        assert_eq!(tax_line.description.as_deref(), Some("Output tax"));
+    }
+
+    #[test]
+    fn tax_needs_an_account_and_a_sane_rate_and_the_tender_must_cover_it() {
+        let mut sale = sale_with_line_and_payment();
+        sale.tax_rate = dec!(10);
+        assert!(sale.validate().is_err(), "tendered the net total but tax is due");
+        sale.payments[0].amount = sale.total_due();
+        assert!(sale.build_transaction(&[(PaymentMethod::Cash, 1)]).is_err(), "no tax account");
+        sale.tax_rate = dec!(101);
+        assert!(sale.validate().is_err());
     }
 }

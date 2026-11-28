@@ -63,7 +63,7 @@ where
     .spacing(spacing::SPACE_12)
     .align_y(Alignment::Center);
     let summary = row![
-        labels::muted(theme, results_label(shown, total), typography::label())
+        labels::muted(theme, results_label(shown, total), typography::caption())
             .wrapping(Wrapping::None),
         pick_list(page_sizes, Some(page_size), on_page_size)
             .padding([spacing::SPACE_6, spacing::SPACE_12])
@@ -76,12 +76,12 @@ where
     if class == spacing::LayoutClass::Narrow {
         column![pager, summary]
             .spacing(spacing::SPACE_12)
-            .padding(spacing::SPACE_20)
+            .padding([spacing::SPACE_12, spacing::SPACE_20])
             .into()
     } else {
         row![pager, Space::with_width(Length::Fill), summary]
             .align_y(Alignment::Center)
-            .padding(spacing::SPACE_20)
+            .padding([spacing::SPACE_12, spacing::SPACE_20])
             .into()
     }
 }

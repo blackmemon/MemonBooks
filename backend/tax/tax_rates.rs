@@ -51,6 +51,10 @@ pub struct TaxRate {
     /// for tax rates created before this field existed; every tax rate
     /// created through `TaxRate::new` gets one automatically.
     pub reference_code: Option<String>,
+    /// What the Business Setup list calls the direction: `Sales`,
+    /// `Purchase` or `Both` (a "both" rate is stored as an output rate).
+    /// Empty means "derive it from `direction`".
+    pub applies_to: String,
 }
 
 impl TaxRate {
@@ -70,6 +74,18 @@ impl TaxRate {
             gl_account_id,
             is_active: true,
             reference_code: Some(reference_code::generate_code("TAX")),
+            applies_to: String::new(),
+        }
+    }
+
+    /// `Sales`, `Purchase` or `Both`, as the setup list shows it.
+    pub fn applies_label(&self) -> &str {
+        if !self.applies_to.is_empty() {
+            return &self.applies_to;
+        }
+        match self.direction {
+            TaxDirection::Output => "Sales",
+            TaxDirection::Input => "Purchase",
         }
     }
 }

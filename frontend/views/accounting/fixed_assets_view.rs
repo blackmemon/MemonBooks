@@ -19,6 +19,8 @@ use crate::frontend::views::Ctx;
 #[derive(Debug, Clone, Default)]
 pub struct State {
     assets: Vec<Asset>,
+    /// `(category id, name)` for the Category column.
+    categories: Vec<(i64, String)>,
     search: String,
     message: Option<String>,
     error: Option<String>,
@@ -37,8 +39,20 @@ pub enum Message {
 
 pub fn load(ctx: &Ctx) -> State {
     let service = FixedAssetService::new(ctx.db.clone());
+    let repository = crate::backend::repositories::fixed_asset_repository::FixedAssetRepository::new(ctx.db.clone());
+    let mut categories: Vec<(i64, String)> = Vec::new();
     match service.list_assets(ctx.company_id) {
         Ok(assets) => State {
+            categories: {
+                for asset in &assets {
+                    if !categories.iter().any(|(id, _)| *id == asset.category_id) {
+                        if let Ok(category) = repository.get_category(asset.category_id) {
+                            categories.push((asset.category_id, category.name));
+                        }
+                    }
+                }
+                categories
+            },
             assets,
             ..Default::default()
         },
@@ -123,21 +137,38 @@ pub fn view(state: &State, theme: Theme) -> Element<'_, Message> {
         .filter(|asset| query.is_empty() || asset.name.to_lowercase().contains(&query))
         .collect();
 
+    // The artifact's columns: Asset No., Name, Category, Purchase Date,
+    // Cost, Status.
     let columns = vec![
-        ColumnDef::new("Asset", Length::FillPortion(3)).sorted(SortDirection::Ascending),
+        ColumnDef::new("Asset No.", Length::FillPortion(1)),
+        ColumnDef::new("Name", Length::FillPortion(3)).sorted(SortDirection::Ascending),
+        ColumnDef::new("Category", Length::FillPortion(2)),
+        ColumnDef::new("Purchase Date", Length::FillPortion(2)),
         ColumnDef::new("Cost", Length::FillPortion(1)),
-        ColumnDef::new("Accum. Depr.", Length::FillPortion(1)),
-        ColumnDef::new("Book Value", Length::FillPortion(1)),
+        ColumnDef::new("Status", Length::FillPortion(1)),
     ];
 
     let rows = filtered
         .iter()
         .map(|asset| {
             Row::new(vec![
+                Cell::text(format!("FA-{:03}", asset.id.unwrap_or_default())),
                 Cell::text(asset.name.clone()),
-                Cell::text(asset.acquisition_cost.to_string()),
-                Cell::text(asset.accumulated_depreciation.to_string()),
-                Cell::text(asset.book_value().to_string()),
+                Cell::text(
+                    state
+                        .categories
+                        .iter()
+                        .find(|(id, _)| *id == asset.category_id)
+                        .map(|(_, name)| name.clone())
+                        .unwrap_or_default(),
+                ),
+                Cell::date(asset.acquisition_date.to_string()),
+                Cell::text(crate::frontend::components::labels::money(asset.acquisition_cost)),
+                if asset.is_disposed {
+                    Cell::status("Disposed", crate::frontend::components::badges::BadgeTone::Neutral)
+                } else {
+                    Cell::status("In use", crate::frontend::components::badges::BadgeTone::Positive)
+                },
             ])
             .with_primary_action("Depreciate")
         })

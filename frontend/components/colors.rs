@@ -1,5 +1,14 @@
+//! Colour tokens -- the single source of every colour in the app.
+//!
+//! Values come from the artifact design (`docs/artifact-design/`), tokens
+//! `--bg --fg --card --pop --mut --mfg --bd --pri --suc --des --war --sb*`
+//! in its dark (default) and light variants. Method names predate the
+//! artifact and are kept so views do not change; the comment on each
+//! method names the artifact token it carries.
+
 use iced::Color;
 
+use super::appearance::{self, Accent};
 use super::states;
 
 const fn rgb8(r: u8, g: u8, b: u8) -> Color {
@@ -18,311 +27,321 @@ pub enum Theme {
 }
 
 impl Theme {
-    pub fn accent_front(&self) -> Color {
+    fn pick(&self, light: Color, dark: Color) -> Color {
         match self {
-            Theme::Light | Theme::Dark => rgb8(0xFF, 0xFF, 0xFF),
+            Theme::Light => light,
+            Theme::Dark => dark,
+        }
+    }
+
+    /// The iced palette for this theme, so a widget with no style of its
+    /// own (default text, scrollbars, menus) still draws in artifact colours.
+    pub fn iced(&self) -> iced::Theme {
+        iced::Theme::custom(
+            match self {
+                Theme::Light => "MemonBooks Light".to_string(),
+                Theme::Dark => "MemonBooks Dark".to_string(),
+            },
+            iced::theme::Palette {
+                background: self.page_bg(),
+                text: self.text_primary(),
+                primary: self.primary(),
+                success: self.positive_bg(),
+                danger: self.negative_bg(),
+            },
+        )
+    }
+
+    /// The chosen accent as a colour: OKLCH 0.65 on dark and 0.46 on light.
+    fn accent_color(&self) -> Option<Color> {
+        self.accent_color_of(appearance::accent())
+    }
+
+    /// [`Self::accent_color`] for a given accent (graphite has none).
+    pub fn accent_color_of(&self, accent: Accent) -> Option<Color> {
+        let hue = accent.hue()?;
+        let lightness = self.pick_alpha(0.46, 0.65);
+        let [r, g, b] = appearance::oklch_to_srgb(lightness, accent.chroma(), hue);
+        Some(Color { r, g, b, a: 1.0 })
+    }
+
+    /// `--prf`: label on a filled primary control -- white for graphite and
+    /// on light accents, near-black on dark accents (`light ? white : black`).
+    pub fn accent_front(&self) -> Color {
+        self.accent_front_of(appearance::accent())
+    }
+
+    /// [`Self::accent_front`] for a given accent.
+    pub fn accent_front_of(&self, accent: Accent) -> Color {
+        match (accent, self) {
+            (Accent::Graphite, _) | (_, Theme::Light) => rgb8(0xFF, 0xFF, 0xFF),
+            (_, Theme::Dark) => rgb8(0x01, 0x01, 0x01),
         }
     }
 
     pub fn transparent(&self) -> Color {
-        match self {
-            Theme::Light | Theme::Dark => Color {
-                a: 0.0,
-                ..Color::BLACK
-            },
+        Color {
+            a: 0.0,
+            ..Color::BLACK
         }
     }
 
-    // ---- Sidebar tokens -------------------------------------------
-    // The sidebar is black in both themes, so these ignore `self`: one
-    // value per token, defined once here. They are methods (not free
-    // constants) only so a caller holding a `Theme` reads them like every
-    // other token.
+    // ---- Sidebar (`--sb --sba --sbb --sbt --sbm --sbi`) ----------------
 
-    /// Sidebar panel: pure black.
+    /// `--sb`: sidebar panel.
     pub fn sidebar_bg(&self) -> Color {
-        match self {
-            Theme::Light | Theme::Dark => rgb8(0x00, 0x00, 0x00),
-        }
+        self.pick(rgb8(0xFF, 0xFF, 0xFF), rgb8(0x04, 0x04, 0x04))
     }
 
-    /// Hovered sidebar row or button: a step lighter than the panel.
+    /// `--sba`: hovered sidebar row.
     pub fn sidebar_hover(&self) -> Color {
-        match self {
-            Theme::Light | Theme::Dark => rgb8(0x1C, 0x1C, 0x1C),
-        }
+        self.pick(rgb8(0xEF, 0xF2, 0xF4), rgb8(0x16, 0x16, 0x16))
     }
 
-    /// Active sidebar row: lighter again, so it stays distinct from hover.
+    /// `--sba`: active sidebar row (the artifact uses one fill for both;
+    /// the active row is told apart by its ink colour and weight).
     pub fn sidebar_active(&self) -> Color {
-        match self {
-            Theme::Light | Theme::Dark => rgb8(0x2B, 0x2B, 0x2B),
-        }
+        self.sidebar_hover()
     }
 
-    /// Sidebar labels and icons.
+    /// `--sbt`: sidebar labels.
     pub fn sidebar_text(&self) -> Color {
-        match self {
-            Theme::Light | Theme::Dark => rgb8(0xFF, 0xFF, 0xFF),
-        }
+        self.pick(rgb8(0x1B, 0x23, 0x27), rgb8(0xDB, 0xDF, 0xE1))
     }
 
-    /// Sidebar secondary text (the "Signed in" line).
+    /// `--sbm`: sidebar secondary text and group headings.
     pub fn sidebar_muted(&self) -> Color {
-        match self {
-            Theme::Light | Theme::Dark => rgb8(0xA8, 0xA8, 0xA8),
-        }
+        self.pick(rgb8(0x6A, 0x75, 0x7A), rgb8(0x7D, 0x87, 0x8C))
     }
 
-    /// Hairline between the sidebar's two nav groups.
+    /// `--sbi`: sidebar icons.
+    pub fn sidebar_icon(&self) -> Color {
+        self.pick(rgb8(0x6A, 0x75, 0x7A), rgb8(0x9A, 0xA4, 0xA9))
+    }
+
+    /// `--sbb`: sidebar borders and dividers.
     pub fn sidebar_divider(&self) -> Color {
-        match self {
-            Theme::Light | Theme::Dark => rgb8(0x33, 0x33, 0x33),
-        }
+        self.pick(rgb8(0xE2, 0xE6, 0xE8), rgb8(0x24, 0x24, 0x24))
     }
 
+    // ---- Surfaces and text ------------------------------------------------
+
+    /// `--bg`: the page.
     pub fn page_bg(&self) -> Color {
-        match self {
-            Theme::Light => rgb8(255, 255, 255),
-            Theme::Dark => rgb8(34, 34, 38),
-        }
+        self.pick(rgb8(0xF9, 0xFA, 0xFB), rgb8(0x01, 0x01, 0x01))
     }
 
+    /// `--card`: cards, tables, inputs.
+    pub fn surface(&self) -> Color {
+        self.pick(rgb8(0xFF, 0xFF, 0xFF), rgb8(0x14, 0x14, 0x14))
+    }
+
+    /// `--pop`: dialogs, drawers, menus and tooltips.
+    pub fn popover(&self) -> Color {
+        self.pick(rgb8(0xFF, 0xFF, 0xFF), rgb8(0x18, 0x18, 0x18))
+    }
+
+    /// `--mut`: muted fill -- secondary buttons, tabs track, row hover.
     pub fn neutral_bg(&self) -> Color {
-        match self {
-            Theme::Light => rgb8(0xE5, 0xE7, 0xEB),
-            Theme::Dark => rgb8(0x3A, 0x3D, 0x44),
-        }
+        self.pick(rgb8(0xEF, 0xF2, 0xF4), rgb8(0x1E, 0x1E, 0x1E))
     }
 
+    /// Hover on a `--mut` fill: the next step, `--bd`.
     pub fn neutral_bg_hover(&self) -> Color {
-        match self {
-            Theme::Light => rgb8(248, 250, 252),
-            Theme::Dark => rgb8(107, 114, 128),
-        }
+        self.border()
     }
 
+    /// Input hover and table header fill (`--mut`).
+    pub fn surface_hover(&self) -> Color {
+        self.neutral_bg()
+    }
+
+    /// `--fg`: default text.
+    pub fn text_primary(&self) -> Color {
+        self.pick(rgb8(0x06, 0x0D, 0x11), rgb8(0xE2, 0xE6, 0xE8))
+    }
+
+    /// `--fg`: text on a muted control.
     pub fn neutral_font(&self) -> Color {
-        match self {
-            Theme::Light => rgb8(0x11, 0x18, 0x27),
-            Theme::Dark => rgb8(181, 181, 181),
-        }
+        self.text_primary()
     }
 
+    /// `--mfg`: secondary text, placeholders, inactive tabs.
+    pub fn neutral_front(&self) -> Color {
+        self.pick(rgb8(0x61, 0x6B, 0x70), rgb8(0x86, 0x91, 0x97))
+    }
+
+    /// `--bd`: borders and dividers.
+    pub fn border(&self) -> Color {
+        self.pick(rgb8(0xE2, 0xE6, 0xE8), rgb8(0x29, 0x29, 0x29))
+    }
+
+    /// `--bd`.
     pub fn neutral_border(&self) -> Color {
-        match self {
-            Theme::Light => rgb8(235, 235, 235),
-            Theme::Dark => rgb8(0x74, 0x74, 0x7C),
-        }
+        self.border()
     }
 
+    /// Focus / hover border: `--pri-ink`.
     pub fn neutral_border_hover(&self) -> Color {
-        match self {
-            Theme::Light => rgb8(0x2C, 0x8F, 0xBD),
-            Theme::Dark => rgb8(0xFF, 0xFF, 0xFF),
+        self.primary_ink()
+    }
+
+    /// `--trk`: slider and progress rails.
+    pub fn track(&self) -> Color {
+        self.pick(rgb8(0xE4, 0xE8, 0xEA), rgb8(0xEE, 0xEE, 0xEE))
+    }
+
+    /// `--scrim`: the dimmed backdrop behind a dialog or drawer.
+    pub fn scrim(&self) -> Color {
+        Color {
+            a: self.pick_alpha(0.4, 0.6),
+            ..Color::BLACK
         }
     }
 
-    /// Primary accent -- buttons, active nav item, links, focus rings.
+    fn pick_alpha(&self, light: f32, dark: f32) -> f32 {
+        match self {
+            Theme::Light => light,
+            Theme::Dark => dark,
+        }
+    }
+
+    // ---- Primary -------------------------------------------------------
+
+    /// `--pri`: filled primary controls.
     pub fn primary(&self) -> Color {
-        match self {
-            Theme::Light => rgb8(0x51, 0xA2, 0xFF),
-            Theme::Dark => rgb8(0x7B, 0x86, 0x99),
-        }
+        self.accent_color().unwrap_or(rgb8(0x4E, 0x4E, 0x52))
     }
 
-    /// `alpha` as drawn for a translucent tint: a dark surface needs twice
-    /// the opacity for the same tint to read, light is used as given.
-    pub fn tint_alpha(&self, alpha: f32) -> f32 {
-        match self {
-            Theme::Light => alpha,
-            Theme::Dark => (alpha * 2.0).min(1.0),
-        }
+    /// `--pri-ink`: primary as text, icon or focus ring (lifted toward
+    /// white on dark, plain `--pri` on light).
+    pub fn primary_ink(&self) -> Color {
+        self.accent_color()
+            .unwrap_or_else(|| self.pick(rgb8(0x4E, 0x4E, 0x52), rgb8(0xB5, 0xB5, 0xB6)))
     }
 
-    /// Opacity of a disabled control: dimmed, but still readable on dark.
-    pub fn disabled_alpha(&self) -> f32 {
-        match self {
-            Theme::Light => states::DISABLED_ALPHA,
-            Theme::Dark => states::DISABLED_ALPHA_DARK,
-        }
+    /// Hover on a primary fill: `brightness(1.08)`.
+    pub fn primary_hover(&self) -> Color {
+        lift(self.primary())
     }
 
+    /// `alpha` of `--pri` over the surface (the artifact's
+    /// `color-mix(in oklab, var(--pri) N%, transparent)`).
     pub fn primary_tint(&self, alpha: f32) -> Color {
         Color {
-            a: self.tint_alpha(alpha),
+            a: alpha,
             ..self.primary()
         }
     }
 
-    /// Primary button hover/pressed color.
-    pub fn primary_hover(&self) -> Color {
-        match self {
-            Theme::Light => rgb8(0x56, 0xAE, 0xD7),
-            Theme::Dark => rgb8(0x5F, 0x69, 0x7A),
+    /// `color-mix(in oklab, a t%, b)`, worked out in sRGB: `t` of `a` over
+    /// `b`, opaque.
+    pub fn mix(&self, a: Color, b: Color, t: f32) -> Color {
+        Color {
+            r: a.r * t + b.r * (1.0 - t),
+            g: a.g * t + b.g * (1.0 - t),
+            b: a.b * t + b.b * (1.0 - t),
+            a: 1.0,
         }
     }
 
-    /// Neutral button color.
-    pub fn secondary(&self) -> Color {
-        match self {
-            Theme::Light => rgb8(0x6B, 0x72, 0x80),
-            Theme::Dark => rgb8(0x4B, 0x55, 0x63),
-        }
+    /// Kept for callers that scale a tint; the artifact uses one alpha in
+    /// both themes.
+    pub fn tint_alpha(&self, alpha: f32) -> f32 {
+        alpha
     }
 
-    /// Neutral button hover/pressed color.
-    pub fn secondary_hover(&self) -> Color {
-        match self {
-            Theme::Light => rgb8(0x4B, 0x55, 0x63),
-            Theme::Dark => rgb8(0x6B, 0x72, 0x80),
-        }
+    /// Opacity of a disabled control (`.5`).
+    pub fn disabled_alpha(&self) -> f32 {
+        states::DISABLED_ALPHA
     }
 
-    /// Add button color.
-    pub fn add(&self) -> Color {
-        match self {
-            Theme::Light => rgb8(0xFF, 0x89, 0x04),
-            Theme::Dark => rgb8(0xFF, 0x89, 0x04),
-        }
-    }
+    // ---- Status (`--suc --des --war`, with `--on-*` labels) -------------
 
-    /// Add button hover/pressed color.
-    pub fn add_hover(&self) -> Color {
-        match self {
-            Theme::Light => rgb8(0xFF, 0x9D, 0x2E),
-            Theme::Dark => rgb8(0xFF, 0x9D, 0x2E),
-        }
-    }
-
-    /// Success / positive background.
+    /// `--suc`: success fill.
     pub fn positive_bg(&self) -> Color {
-        match self {
-            Theme::Light => rgb8(0xC6, 0xF1, 0xCE),
-            Theme::Dark => rgb8(0x16, 0x4A, 0x2B),
-        }
+        self.pick(rgb8(0x00, 0x74, 0x06), rgb8(0x2F, 0x9F, 0x3D))
     }
 
-    /// Success / positive hover background.
     pub fn positive_bg_hover(&self) -> Color {
-        match self {
-            Theme::Light => rgb8(0x16, 0xA3, 0x4A),
-            Theme::Dark => rgb8(0x16, 0xA3, 0x4A),
-        }
+        lift(self.positive_bg())
     }
 
-    /// Success / positive text & icon color.
+    /// `--suc` as text or icon.
     pub fn positive_front(&self) -> Color {
-        match self {
-            Theme::Light => rgb8(0x00, 0x64, 0x00),
-            Theme::Dark => rgb8(0x7F, 0xE0, 0x8C), // PLACEHOLDER
-        }
+        self.positive_bg()
     }
 
-    /// Error / negative background.
+    /// `--on-suc`: label on a success fill.
+    pub fn positive_on(&self) -> Color {
+        self.pick(rgb8(0xFF, 0xFF, 0xFF), rgb8(0x04, 0x14, 0x0A))
+    }
+
+    /// `--des`: destructive fill.
     pub fn negative_bg(&self) -> Color {
-        match self {
-            Theme::Light => rgb8(0xFF, 0xC8, 0xCE),
-            Theme::Dark => rgb8(0x5A, 0x1E, 0x24),
-        }
+        self.pick(rgb8(0xE7, 0x00, 0x0B), rgb8(0xFF, 0x3A, 0x37))
     }
 
-    /// Error / negative hover background.
     pub fn negative_bg_hover(&self) -> Color {
-        match self {
-            Theme::Light => rgb8(0xDC, 0x26, 0x26),
-            Theme::Dark => rgb8(0xDC, 0x26, 0x26),
-        }
+        lift(self.negative_bg())
     }
 
-    /// Error / negative text & icon color.
+    /// `--des` as text or icon.
     pub fn negative_front(&self) -> Color {
-        match self {
-            Theme::Light => rgb8(0x9C, 0x00, 0x0A),
-            Theme::Dark => rgb8(0xFF, 0x8A, 0x93), // PLACEHOLDER
-        }
+        self.negative_bg()
     }
 
-    /// Header background.
-    pub fn header_bg(&self) -> Color {
-        match self {
-            Theme::Light => rgb8(0xFF, 0xC8, 0xCE),
-            Theme::Dark => rgb8(0xEF, 0x44, 0x44),
-        }
+    /// `--on-des`: label on a destructive fill.
+    pub fn negative_on(&self) -> Color {
+        self.pick(rgb8(0xFF, 0xFF, 0xFF), rgb8(0x1C, 0x03, 0x02))
     }
 
-    /// Header hover background.
-    pub fn header_bg_hover(&self) -> Color {
-        match self {
-            Theme::Light => rgb8(0xDC, 0x26, 0x26),
-            Theme::Dark => rgb8(0xDC, 0x26, 0x26),
-        }
-    }
-
-    /// Header text & icon color.
-    pub fn header_front(&self) -> Color {
-        match self {
-            Theme::Light => rgb8(0x9C, 0x00, 0x0A),
-            Theme::Dark => rgb8(0xFF, 0x8A, 0x93), // PLACEHOLDER
-        }
-    }
-
-    pub fn surface_hover(&self) -> Color {
-        match self {
-            Theme::Light => rgb8(0xF8, 0xFA, 0xFC),
-            Theme::Dark => rgb8(0x1F, 0x29, 0x37),
-        }
-    }
-
-    /// Warning background (pending states, unsaved-changes notices).
+    /// `--war`: warning fill.
     pub fn warning_bg(&self) -> Color {
-        match self {
-            Theme::Light => rgb8(0xFF, 0xEB, 0xA0),
-            Theme::Dark => rgb8(0x3A, 0x2E, 0x0A), // PLACEHOLDER
-        }
+        rgb8(0xED, 0x9A, 0x00)
     }
 
-    /// Warning text & icon color.
+    /// `--war` as text or icon.
     pub fn warning_front(&self) -> Color {
-        match self {
-            Theme::Light => rgb8(0x9C, 0x5A, 0x00),
-            Theme::Dark => rgb8(0xFF, 0xD1, 0x66), // PLACEHOLDER
-        }
+        self.warning_bg()
     }
 
-    /// Neutral background -- status pills with no positive/negative/warning
-    /// meaning (e.g. "Draft"), muted panels.
-    /// Neutral text & icon color. Doubles as the app's one muted/secondary
-    /// text tone (descriptions, secondary avatar lines, inactive tabs) and as
-    /// the subtle border/divider color for cards and table rows, so the shell
-    /// never needs a hex literal outside this file for those either.
-    pub fn neutral_front(&self) -> Color {
-        match self {
-            Theme::Light => rgb8(0x4B, 0x55, 0x63),
-            Theme::Dark => rgb8(0xB7, 0xBD, 0xC6), // PLACEHOLDER
-        }
+    /// `--on-war`: label on a warning fill.
+    pub fn warning_on(&self) -> Color {
+        rgb8(0x1A, 0x11, 0x00)
     }
 
-    /// The base card/panel/sidebar surface -- what every White Theme
-    /// component hardcoded as `Color::WHITE` before this file existed.
-    pub fn surface(&self) -> Color {
-        match self {
-            Theme::Light => rgb8(0xFF, 0xFF, 0xFF),
-            Theme::Dark => rgb8(0x1E, 0x1E, 0x22), // PLACEHOLDER
-        }
+    /// `--c3`: informational fill.
+    pub fn info_bg(&self) -> Color {
+        rgb8(0x23, 0x89, 0xE2)
     }
 
-    /// The app's default body/heading text color -- what every White
-    /// Theme component hardcoded as `Color::BLACK` before this file
-    /// existed. Not for text sitting on a fixed-color accent chip
-    /// (badge pills, the primary button's label) -- those stay literal
-    /// `Color::WHITE`/`Color::BLACK` since they're contrast text on a
-    /// surface that doesn't change with the theme.
-    pub fn text_primary(&self) -> Color {
-        match self {
-            Theme::Light => rgb8(0x00, 0x00, 0x00),
-            Theme::Dark => rgb8(0xF2, 0xF2, 0xF5), // PLACEHOLDER
+    /// `--on-info`: label on an informational fill.
+    pub fn info_on(&self) -> Color {
+        rgb8(0x01, 0x0D, 0x1A)
+    }
+
+    // ---- Chart / accent series (`--c1 .. --c5`) -------------------------
+
+    /// `--c1 .. --c5` (series 0..=4, wrapping).
+    pub fn series(&self, index: usize) -> Color {
+        match index % 5 {
+            0 => self.primary_ink(),
+            1 => rgb8(0x00, 0x92, 0x94),
+            2 => rgb8(0x23, 0x89, 0xE2),
+            3 => rgb8(0xD4, 0x8E, 0x00),
+            _ => rgb8(0xA9, 0x5C, 0xBB),
         }
+    }
+}
+
+/// `filter: brightness(1.08)`.
+fn lift(color: Color) -> Color {
+    Color {
+        r: (color.r * 1.08).min(1.0),
+        g: (color.g * 1.08).min(1.0),
+        b: (color.b * 1.08).min(1.0),
+        a: color.a,
     }
 }
 
@@ -347,79 +366,116 @@ mod tests {
         (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
     }
 
+    /// The artifact's dark (default) palette, token by token.
     #[test]
-    fn sidebar_tokens_are_identical_in_light_and_dark() {
-        let (l, d) = (Theme::Light, Theme::Dark);
-        assert_eq!(l.sidebar_bg(), d.sidebar_bg());
-        assert_eq!(l.sidebar_hover(), d.sidebar_hover());
-        assert_eq!(l.sidebar_active(), d.sidebar_active());
-        assert_eq!(l.sidebar_text(), d.sidebar_text());
-        assert_eq!(l.sidebar_muted(), d.sidebar_muted());
-        assert_eq!(l.sidebar_divider(), d.sidebar_divider());
-        assert_eq!(l.sidebar_bg(), Color::BLACK);
+    fn dark_theme_matches_the_artifact() {
+        let _guard = appearance::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        appearance::set(appearance::Appearance::default());
+        let d = Theme::Dark;
+        assert_eq!(d.page_bg(), rgb8(0x01, 0x01, 0x01)); // --bg
+        assert_eq!(d.text_primary(), rgb8(0xE2, 0xE6, 0xE8)); // --fg
+        assert_eq!(d.surface(), rgb8(0x14, 0x14, 0x14)); // --card
+        assert_eq!(d.popover(), rgb8(0x18, 0x18, 0x18)); // --pop
+        assert_eq!(d.neutral_bg(), rgb8(0x1E, 0x1E, 0x1E)); // --mut
+        assert_eq!(d.neutral_front(), rgb8(0x86, 0x91, 0x97)); // --mfg
+        assert_eq!(d.neutral_border(), rgb8(0x29, 0x29, 0x29)); // --bd
+        assert_eq!(d.primary(), rgb8(0x4E, 0x4E, 0x52)); // --pri
+        assert_eq!(d.positive_bg(), rgb8(0x2F, 0x9F, 0x3D)); // --suc
+        assert_eq!(d.negative_bg(), rgb8(0xFF, 0x3A, 0x37)); // --des
+        assert_eq!(d.warning_bg(), rgb8(0xED, 0x9A, 0x00)); // --war
+        assert_eq!(d.sidebar_bg(), rgb8(0x04, 0x04, 0x04)); // --sb
+        assert_eq!(d.sidebar_hover(), rgb8(0x16, 0x16, 0x16)); // --sba
+        assert_eq!(d.sidebar_divider(), rgb8(0x24, 0x24, 0x24)); // --sbb
+        assert_eq!(d.sidebar_text(), rgb8(0xDB, 0xDF, 0xE1)); // --sbt
+    }
+
+    /// The artifact's `.apx.light` overrides, token by token.
+    #[test]
+    fn light_theme_matches_the_artifact() {
+        let _guard = appearance::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        appearance::set(appearance::Appearance::default());
+        let l = Theme::Light;
+        assert_eq!(l.page_bg(), rgb8(0xF9, 0xFA, 0xFB));
+        assert_eq!(l.text_primary(), rgb8(0x06, 0x0D, 0x11));
+        assert_eq!(l.surface(), Color::WHITE);
+        assert_eq!(l.neutral_bg(), rgb8(0xEF, 0xF2, 0xF4));
+        assert_eq!(l.neutral_front(), rgb8(0x61, 0x6B, 0x70));
+        assert_eq!(l.neutral_border(), rgb8(0xE2, 0xE6, 0xE8));
+        assert_eq!(l.primary(), rgb8(0x4E, 0x4E, 0x52));
+        assert_eq!(l.primary_ink(), l.primary()); // light: --pri-ink = --pri
+        assert_eq!(l.positive_bg(), rgb8(0x00, 0x74, 0x06));
+        assert_eq!(l.negative_bg(), rgb8(0xE7, 0x00, 0x0B));
+        assert_eq!(l.sidebar_bg(), Color::WHITE);
+        assert_eq!(l.sidebar_hover(), rgb8(0xEF, 0xF2, 0xF4));
     }
 
     #[test]
-    fn sidebar_text_and_icons_have_at_least_4_5_to_1_contrast_on_every_sidebar_surface() {
+    fn dark_primary_ink_is_primary_mixed_42_percent_with_white() {
+        let _guard = appearance::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        appearance::set(appearance::Appearance::default());
+        let ink = Theme::Dark.primary_ink();
+        let pri = Theme::Dark.primary();
+        for (i, p) in [(ink.r, pri.r), (ink.g, pri.g), (ink.b, pri.b)] {
+            assert!((i - (p * 0.42 + 0.58)).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn text_and_labels_meet_wcag_aa_in_both_themes() {
+        let _guard = appearance::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        appearance::set(appearance::Appearance::default());
         for theme in [Theme::Light, Theme::Dark] {
-            for surface in [
-                theme.sidebar_bg(),
-                theme.sidebar_hover(),
-                theme.sidebar_active(),
-            ] {
-                for (name, front) in [
-                    ("text", theme.sidebar_text()),
-                    ("muted", theme.sidebar_muted()),
-                ] {
-                    let ratio = contrast_ratio(front, surface);
-                    assert!(
-                        ratio >= 4.5,
-                        "sidebar {name} on {surface:?} is only {ratio:.2}:1"
-                    );
-                }
+            for bg in [theme.page_bg(), theme.surface(), theme.popover()] {
+                assert!(contrast_ratio(theme.text_primary(), bg) >= 7.0);
+                assert!(contrast_ratio(theme.neutral_front(), bg) >= 4.5);
+                assert!(contrast_ratio(theme.primary_ink(), bg) >= 4.5);
+            }
+            assert!(contrast_ratio(theme.accent_front(), theme.primary()) >= 7.0);
+            assert!(contrast_ratio(theme.positive_on(), theme.positive_bg()) >= 4.5);
+            assert!(contrast_ratio(theme.negative_on(), theme.negative_bg()) >= 4.5);
+            assert!(contrast_ratio(theme.warning_on(), theme.warning_bg()) >= 4.5);
+            assert!(contrast_ratio(theme.info_on(), theme.info_bg()) >= 4.5);
+        }
+    }
+
+    #[test]
+    fn sidebar_text_is_readable_on_every_sidebar_surface() {
+        for theme in [Theme::Light, Theme::Dark] {
+            for surface in [theme.sidebar_bg(), theme.sidebar_hover()] {
+                assert!(contrast_ratio(theme.sidebar_text(), surface) >= 7.0);
+                // `--sbm` on `--sba` in the light artifact is 4.3:1.
+                assert!(contrast_ratio(theme.sidebar_muted(), surface) >= 4.0);
             }
         }
     }
 
     #[test]
-    fn sidebar_hover_and_active_are_distinct_steps_above_the_panel() {
-        let t = Theme::Light;
-        assert!(luminance(t.sidebar_hover()) > luminance(t.sidebar_bg()));
-        assert!(luminance(t.sidebar_active()) > luminance(t.sidebar_hover()));
-    }
-
-    // The light palette stays aligned with the White Theme in PROJECT_SPEC.md.
-    #[test]
-    fn light_theme_matches_the_original_white_theme_values() {
-        assert_eq!(Theme::Light.primary(), rgb8(0x51, 0xA2, 0xFF));
-        assert_eq!(Theme::Light.positive_bg(), rgb8(0xC6, 0xF1, 0xCE));
-        assert_eq!(Theme::Light.positive_front(), rgb8(0x00, 0x64, 0x00));
-        assert_eq!(Theme::Light.negative_bg(), rgb8(0xFF, 0xC8, 0xCE));
-        assert_eq!(Theme::Light.negative_front(), rgb8(0x9C, 0x00, 0x0A));
-        assert_eq!(Theme::Light.warning_bg(), rgb8(0xFF, 0xEB, 0xA0));
-        assert_eq!(Theme::Light.warning_front(), rgb8(0x9C, 0x5A, 0x00));
-        assert_eq!(Theme::Light.neutral_bg(), rgb8(0xE5, 0xE7, 0xEB));
-        assert_eq!(Theme::Light.neutral_front(), rgb8(0x4B, 0x55, 0x63));
-        assert_eq!(Theme::Light.surface(), Color::WHITE);
-        assert_eq!(Theme::Light.text_primary(), Color::BLACK);
-    }
-
-    // Not asserting specific dark values (they're explicitly placeholder
-    // and will be replaced) -- just that every method actually branches,
-    // so a future edit can't accidentally leave a `Dark` arm returning
-    // the light value by copy-paste.
-    #[test]
-    fn dark_theme_differs_from_light_for_every_token() {
-        assert_ne!(Theme::Dark.primary(), Theme::Light.primary());
-        assert_ne!(Theme::Dark.positive_bg(), Theme::Light.positive_bg());
-        assert_ne!(Theme::Dark.positive_front(), Theme::Light.positive_front());
-        assert_ne!(Theme::Dark.negative_bg(), Theme::Light.negative_bg());
-        assert_ne!(Theme::Dark.negative_front(), Theme::Light.negative_front());
-        assert_ne!(Theme::Dark.warning_bg(), Theme::Light.warning_bg());
-        assert_ne!(Theme::Dark.warning_front(), Theme::Light.warning_front());
-        assert_ne!(Theme::Dark.neutral_bg(), Theme::Light.neutral_bg());
-        assert_ne!(Theme::Dark.neutral_front(), Theme::Light.neutral_front());
+    fn dark_theme_differs_from_light_for_every_surface_token() {
+        assert_ne!(Theme::Dark.page_bg(), Theme::Light.page_bg());
         assert_ne!(Theme::Dark.surface(), Theme::Light.surface());
         assert_ne!(Theme::Dark.text_primary(), Theme::Light.text_primary());
+        assert_ne!(Theme::Dark.neutral_bg(), Theme::Light.neutral_bg());
+        assert_ne!(Theme::Dark.neutral_front(), Theme::Light.neutral_front());
+        assert_ne!(Theme::Dark.neutral_border(), Theme::Light.neutral_border());
+        assert_ne!(Theme::Dark.positive_bg(), Theme::Light.positive_bg());
+        assert_ne!(Theme::Dark.negative_bg(), Theme::Light.negative_bg());
+        assert_ne!(Theme::Dark.sidebar_bg(), Theme::Light.sidebar_bg());
+    }
+
+    #[test]
+    fn every_accent_keeps_its_label_and_ink_readable() {
+        for accent in appearance::ACCENTS {
+            for theme in [Theme::Light, Theme::Dark] {
+                let fill = theme
+                    .accent_color_of(accent)
+                    .unwrap_or_else(|| rgb8(0x4E, 0x4E, 0x52));
+                let label = contrast_ratio(theme.accent_front_of(accent), fill);
+                assert!(label >= 3.0, "{accent:?} {theme:?} label {label:.2}:1");
+                let ink = contrast_ratio(fill, theme.surface());
+                if accent != Accent::Graphite {
+                    assert!(ink >= 3.0, "{accent:?} {theme:?} ink {ink:.2}:1");
+                }
+            }
+        }
     }
 }

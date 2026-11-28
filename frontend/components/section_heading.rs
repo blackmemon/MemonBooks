@@ -18,7 +18,7 @@ pub fn view<'a, Message: 'a>(
     column![
         text(heading)
             .size(headers::section_heading_size())
-            .font(fonts::BOLD),
+            .font(fonts::SEMIBOLD),
         text(description)
             .size(headers::section_description_size())
             .color(theme.neutral_front()),

@@ -52,6 +52,10 @@ pub const MIGRATIONS: &[Migration] = &[Migration {
         -- reference_code don't collide with one another.
         CREATE UNIQUE INDEX tax_rates_reference_code_unique ON tax_rates (reference_code) WHERE reference_code IS NOT NULL;
     ",
+}, Migration {
+    version: 1450,
+    name: "tax_rates_applies_to_column",
+    sql: "ALTER TABLE tax_rates ADD COLUMN applies_to TEXT NOT NULL DEFAULT '';",
 }];
 
 #[derive(Clone)]
@@ -72,9 +76,9 @@ impl TaxRepository {
         rate.validate()?;
         self.db.with_connection(|conn| {
             conn.execute(
-                "INSERT INTO tax_rates (company_id, name, rate_percent, direction, gl_account_id, is_active, reference_code)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![rate.company_id, rate.name, rate.rate_percent.to_string(), rate.direction.as_str(), rate.gl_account_id, rate.is_active, rate.reference_code],
+                "INSERT INTO tax_rates (company_id, name, rate_percent, direction, gl_account_id, is_active, reference_code, applies_to)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![rate.company_id, rate.name, rate.rate_percent.to_string(), rate.direction.as_str(), rate.gl_account_id, rate.is_active, rate.reference_code, rate.applies_to],
             )?;
             Ok(TaxRate { id: Some(conn.last_insert_rowid()), ..rate.clone() })
         })
@@ -83,7 +87,7 @@ impl TaxRepository {
     pub fn get_tax_rate(&self, id: i64) -> AppResult<TaxRate> {
         self.db.with_connection(|conn| {
             conn.query_row(
-                "SELECT id, company_id, name, rate_percent, direction, gl_account_id, is_active, reference_code FROM tax_rates WHERE id = ?1",
+                "SELECT id, company_id, name, rate_percent, direction, gl_account_id, is_active, reference_code, applies_to FROM tax_rates WHERE id = ?1",
                 params![id],
                 map_tax_rate,
             )
@@ -95,7 +99,7 @@ impl TaxRepository {
     pub fn list_tax_rates_for_company(&self, company_id: i64) -> AppResult<Vec<TaxRate>> {
         self.db.with_connection(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, company_id, name, rate_percent, direction, gl_account_id, is_active, reference_code FROM tax_rates WHERE company_id = ?1 ORDER BY name",
+                "SELECT id, company_id, name, rate_percent, direction, gl_account_id, is_active, reference_code, applies_to FROM tax_rates WHERE company_id = ?1 ORDER BY name",
             )?;
             let rows = stmt.query_map(params![company_id], map_tax_rate)?;
             rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
@@ -109,8 +113,8 @@ impl TaxRepository {
             .ok_or_else(|| AppError::Validation("cannot update a tax rate without an id".into()))?;
         self.db.with_connection(|conn| {
             let affected = conn.execute(
-                "UPDATE tax_rates SET name = ?1, rate_percent = ?2, direction = ?3, gl_account_id = ?4, is_active = ?5 WHERE id = ?6",
-                params![rate.name, rate.rate_percent.to_string(), rate.direction.as_str(), rate.gl_account_id, rate.is_active, id],
+                "UPDATE tax_rates SET name = ?1, rate_percent = ?2, direction = ?3, gl_account_id = ?4, is_active = ?5, applies_to = ?6 WHERE id = ?7",
+                params![rate.name, rate.rate_percent.to_string(), rate.direction.as_str(), rate.gl_account_id, rate.is_active, rate.applies_to, id],
             )?;
             if affected == 0 {
                 return Err(AppError::NotFound(format!("tax rate {id} not found")));
@@ -229,6 +233,7 @@ fn map_tax_rate(row: &Row) -> rusqlite::Result<TaxRate> {
         gl_account_id: row.get(5)?,
         is_active: row.get(6)?,
         reference_code: row.get(7)?,
+        applies_to: row.get(8)?,
     })
 }
 

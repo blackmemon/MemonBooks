@@ -57,6 +57,15 @@ fn setup() -> (Database, DocumentService, i64) {
         .unwrap();
     i.create_warehouse(&Warehouse::new(company, "WH", "Warehouse"))
         .unwrap();
+    // Opening stock: 100 units of the item in the warehouse.
+    db.with_connection(|c| {
+        c.execute(
+            "INSERT INTO stock_movements(company_id,product_id,warehouse_id,movement_date,movement_type,quantity_delta,reference) VALUES (?,1,1,'2026-01-01','opening_stock','100','opening')",
+            [company],
+        )?;
+        Ok(())
+    })
+    .unwrap();
     (db.clone(), DocumentService::new(db), company)
 }
 fn line(kv: &[(&str, &str)]) -> Fields {
@@ -197,10 +206,16 @@ fn failed_stock_validation_rolls_back_document_ledger_and_receivable() {
 #[test]
 fn editing_stock_document_replaces_effect_instead_of_doubling() {
     let (db, s, c) = setup();
-    let mut d = sale(c);
+    // A draft moves no stock (artifact `stockEffects`); a dispatched challan does.
+    let mut d = Document::new(c, Kind::DeliveryChallan);
+    d.set("Customer", "1 · Customer");
+    d.set("Location", "1 · Main");
+    d.status = "Dispatched".into();
+    d.lines[0].insert("Item".into(), "1 · Widget".into());
+    d.lines[0].insert("Delivered".into(), "1".into());
     let saved = s.save(&d).unwrap();
     d = saved;
-    d.lines[0].insert("Qty".into(), "3".into());
+    d.lines[0].insert("Delivered".into(), "3".into());
     let saved = s.save(&d).unwrap();
     let qty = db
         .with_connection(|conn| {
@@ -223,7 +238,7 @@ fn editing_stock_document_replaces_effect_instead_of_doubling() {
             )
         })
         .unwrap();
-    assert_eq!(count, 0);
+    assert_eq!(count, 1, "only the opening stock row is left");
 }
 
 #[test]
@@ -259,7 +274,7 @@ fn posted_purchase_and_sale_returns_reverse_stock_in_their_location() {
         InventoryRepository::new(db)
             .on_hand_quantity(company, 1, 1)
             .unwrap(),
-        dec!(0)
+        dec!(100) // the opening 100, one out and one back
     );
 }
 
@@ -478,4 +493,364 @@ fn imports_case_insensitive_reordered_headers_and_skips_blank_names() {
         .unwrap()
         .iter()
         .any(|d| d.get("Customer Name") == "Alice"));
+}
+
+#[test]
+fn every_document_type_has_the_artifact_prefix_statuses_and_conversion_chain() {
+    use memonbooks::backend::transactions::documents::{MONEY, PURCHASE, SALE};
+    let table: [(Kind, &str, &[&str], Option<Kind>); 14] = [
+        (Kind::Quotation, "QT", &["Draft", "Sent", "Accepted", "Rejected"], Some(Kind::SaleOrder)),
+        (Kind::SaleOrder, "SO", &["Draft", "Confirmed", "Delivered", "Cancelled"], Some(Kind::DeliveryChallan)),
+        (Kind::DeliveryChallan, "DC", &["Draft", "Dispatched", "Delivered"], Some(Kind::SaleInvoice)),
+        (Kind::SaleInvoice, "SI", &["Draft", "Posted", "Paid"], Some(Kind::SaleReturn)),
+        (Kind::SaleReturn, "SR", &["Draft", "Approved", "Posted"], None),
+        (Kind::PurchaseOrder, "PO", &["Draft", "Sent", "Received", "Cancelled"], Some(Kind::GoodsReceipt)),
+        (Kind::GoodsReceipt, "GR", &["Draft", "Received", "Posted"], Some(Kind::PurchaseInvoice)),
+        (Kind::PurchaseInvoice, "PI", &["Draft", "Posted", "Paid"], Some(Kind::PurchaseReturn)),
+        (Kind::PurchaseReturn, "PR", &["Draft", "Approved", "Posted"], None),
+        (Kind::CashReceipt, "CR", &["Draft", "Posted"], None),
+        (Kind::BankReceipt, "BR", &["Draft", "Posted"], None),
+        (Kind::CashPayment, "CP", &["Draft", "Posted"], None),
+        (Kind::BankPayment, "BP", &["Draft", "Posted"], None),
+        (Kind::JournalVoucher, "JV", &["Draft", "Pending Approval", "Approved", "Posted", "Cancelled"], None),
+    ];
+    for (kind, prefix, statuses, next) in table {
+        assert_eq!(kind.prefix(), prefix, "{kind}");
+        assert_eq!(kind.statuses(), statuses, "{kind}");
+        assert_eq!(kind.next(), next, "{kind}");
+        assert!(kind.is_document());
+    }
+    assert_eq!(SALE.len() + PURCHASE.len() + MONEY.len(), 14);
+}
+
+#[test]
+fn document_numbers_count_up_from_1001_per_type() {
+    let (_, s, c) = setup();
+    let first = s.save(&Document::new(c, Kind::Quotation)).unwrap();
+    let second = s.save(&Document::new(c, Kind::Quotation)).unwrap();
+    let order = s.save(&Document::new(c, Kind::SaleOrder)).unwrap();
+    assert_eq!(first.number, "QT-1001");
+    assert_eq!(second.number, "QT-1002");
+    assert_eq!(order.number, "SO-1001");
+}
+
+#[test]
+fn stock_moves_only_in_the_statuses_the_artifact_names() {
+    use Kind::*;
+    assert_eq!(DeliveryChallan.stock_direction("Draft", false), 0);
+    assert_eq!(DeliveryChallan.stock_direction("Dispatched", false), -1);
+    assert_eq!(SaleInvoice.stock_direction("Posted", false), -1);
+    assert_eq!(SaleInvoice.stock_direction("Posted", true), 0);
+    assert_eq!(SaleReturn.stock_direction("Posted", false), 1);
+    assert_eq!(GoodsReceipt.stock_direction("Received", false), 1);
+    assert_eq!(PurchaseInvoice.stock_direction("Paid", false), 1);
+    assert_eq!(PurchaseReturn.stock_direction("Approved", false), 0);
+    assert_eq!(Quotation.stock_direction("Accepted", false), 0);
+}
+
+#[test]
+fn payroll_posts_when_approved_only_if_the_auto_post_setting_is_on() {
+    use memonbooks::backend::master_lists::settings_store::{SettingsStore, PAYROLL_AUTO_POST};
+    let (db, s, c) = setup();
+    let mut employee = Document::new(c, Kind::Employee);
+    employee.set("First Name", "Test");
+    employee.set("Last Name", "Employee");
+    employee.set("Basic Salary / Hourly Rate", "1000");
+    let employee = s.save(&employee).unwrap();
+    let accounting = AccountingRepository::new(db.clone());
+    let mut off = s.payroll_for(&employee, "2026-09").unwrap();
+    off.set("Salary Expense Account", "7 · Salaries");
+    off.set("Payment Account", "1 · Cash");
+    off.set("Payment Date", "2026-09-30");
+    off.status = "Approved".into();
+    let saved = s.save(&off).unwrap();
+    assert!(!saved.locked(), "setting off: approval does not post");
+    assert!(accounting.list_transactions_for_company(c).unwrap().is_empty());
+
+    SettingsStore::new(db.clone()).set(c, PAYROLL_AUTO_POST, "Yes").unwrap();
+    let mut on = s.payroll_for(&employee, "2026-10").unwrap();
+    on.set("Salary Expense Account", "7 · Salaries");
+    on.set("Payment Account", "1 · Cash");
+    on.set("Payment Date", "2026-10-04");
+    on.status = "Approved".into();
+    let saved = s.save(&on).unwrap();
+    assert!(saved.transaction_id.is_some(), "setting on: approval posts at once");
+    assert_eq!(accounting.list_transactions_for_company(c).unwrap().len(), 1);
+}
+
+fn stock_on_hand(db: &Database, c: i64) -> rust_decimal::Decimal {
+    InventoryRepository::new(db.clone()).on_hand_quantity(c, 1, 1).unwrap()
+}
+
+fn open_receivable(db: &Database, c: i64) -> rust_decimal::Decimal {
+    AccountingRepository::new(db.clone())
+        .list_open_receivables_for_company(c)
+        .unwrap()
+        .iter()
+        .map(|r| r.amount - r.amount_paid)
+        .sum()
+}
+
+#[test]
+fn sales_flow_quotation_to_return_moves_stock_posts_and_unposts() {
+    let (db, s, c) = setup();
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 10, 10).unwrap();
+
+    // Quotation: no books, no stock.
+    let mut quote = Document::new(c, Kind::Quotation);
+    quote.set("Date", "2026-10-04");
+    quote.set("Customer", "1 · Customer");
+    quote.lines = vec![line(&[("Item", "1 · Widget"), ("Qty", "10"), ("Unit Price", "100")])];
+    quote.status = "Accepted".into();
+    let quote = s.save(&quote).unwrap();
+    assert_eq!(quote.number, "QT-1001");
+    assert_eq!(stock_on_hand(&db, c), dec!(100));
+    assert!(AccountingRepository::new(db.clone()).list_transactions_for_company(c).unwrap().is_empty());
+
+    // Sale Order from the quotation.
+    let order = s.save(&quote.convert().unwrap()).unwrap();
+    assert_eq!(order.kind, Kind::SaleOrder);
+    assert_eq!(order.get("Link to Quotation"), "QT-1001");
+    assert_eq!(stock_on_hand(&db, c), dec!(100), "an order moves no stock");
+
+    // Delivery Challan: stock leaves once it is Dispatched.
+    let mut challan = order.convert().unwrap();
+    challan.set("Location", "1 · Warehouse");
+    let challan = s.save(&challan).unwrap();
+    assert_eq!(stock_on_hand(&db, c), dec!(100), "a draft challan moves no stock");
+    let mut dispatched = challan.clone();
+    dispatched.status = "Dispatched".into();
+    let challan = s.save(&dispatched).unwrap();
+    assert_eq!(stock_on_hand(&db, c), dec!(90));
+
+    // Sale Invoice from the challan: stock is not taken twice; posting makes the books.
+    let mut invoice = challan.convert().unwrap();
+    invoice.set("Location", "1 · Warehouse");
+    invoice.set("Amount Received", "400");
+    invoice.set("Payment Account", "1 · Cash");
+    invoice.status = "Posted".into();
+    let invoice = s.save(&invoice).unwrap();
+    assert_eq!(invoice.number, "SI-1001");
+    assert_eq!(stock_on_hand(&db, c), dec!(90), "the challan already moved the stock");
+    assert_eq!(open_receivable(&db, c), dec!(600));
+    let entries = AccountingRepository::new(db.clone()).list_transactions_for_company(c).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0].is_balanced());
+    assert!(invoice.locked());
+
+    // Sale Return: Posted adds the stock back.
+    let mut ret = invoice.convert().unwrap();
+    ret.set("Location", "1 · Warehouse");
+    ret.lines[0].insert("Qty".into(), "2".into());
+    ret.set("Reason for Return", "Damaged");
+    ret.status = "Posted".into();
+    let ret = s.save(&ret).unwrap();
+    assert_eq!(ret.number, "SR-1001");
+    assert_eq!(stock_on_hand(&db, c), dec!(92));
+
+    // Unpost the return: stock goes back out, the entry is reversed, it is a Draft again.
+    let ret = s.unpost(c, ret.id.unwrap(), today).unwrap();
+    assert_eq!(ret.status, "Draft");
+    assert_eq!(stock_on_hand(&db, c), dec!(90));
+    assert!(!ret.locked());
+
+    // Unpost the invoice: receivable gone, entry reversed, editable again.
+    let invoice = s.unpost(c, invoice.id.unwrap(), today).unwrap();
+    assert_eq!(invoice.status, "Draft");
+    assert_eq!(open_receivable(&db, c), dec!(0));
+    assert!(AccountingRepository::new(db.clone()).list_transactions_for_company(c).unwrap().len() >= 3, "original, reversal of the return, reversal of the invoice");
+    // A draft cannot be unposted again.
+    assert!(s.unpost(c, invoice.id.unwrap(), today).is_err());
+}
+
+#[test]
+fn a_sale_that_would_take_stock_below_zero_is_refused() {
+    let (db, s, c) = setup();
+    let mut challan = Document::new(c, Kind::DeliveryChallan);
+    challan.set("Customer", "1 · Customer");
+    challan.set("Location", "1 · Warehouse");
+    challan.lines = vec![line(&[("Item", "1 · Widget"), ("Delivered", "101"), ("Ordered", "101"), ("Unit Price", "1")])];
+    challan.status = "Dispatched".into();
+    let err = s.save(&challan).unwrap_err().to_string();
+    assert!(err.contains("Not enough stock"), "{err}");
+    assert_eq!(stock_on_hand(&db, c), dec!(100));
+}
+
+#[test]
+fn purchase_flow_order_to_receipt_to_invoice_to_payment_updates_stock_and_payables() {
+    let (db, s, c) = setup();
+    let mut po = Document::new(c, Kind::PurchaseOrder);
+    po.set("Vendor", "1 · Vendor");
+    po.lines = vec![line(&[("Item", "1 · Widget"), ("Qty", "10"), ("Rate", "50")])];
+    po.status = "Sent".into();
+    let po = s.save(&po).unwrap();
+    assert_eq!(po.number, "PO-1001");
+
+    let mut receipt = po.convert().unwrap();
+    receipt.set("Location", "1 · Warehouse");
+    receipt.status = "Received".into();
+    let receipt = s.save(&receipt).unwrap();
+    assert_eq!(stock_on_hand(&db, c), dec!(110));
+
+    let mut bill = receipt.convert().unwrap();
+    bill.set("Vendor Invoice No", "V-77");
+    bill.set("Location", "1 · Warehouse");
+    bill.set("Amount Paid", "0");
+    bill.status = "Posted".into();
+    let bill = s.save(&bill).unwrap();
+    assert_eq!(stock_on_hand(&db, c), dec!(110), "the receipt already added the stock");
+    assert_eq!(bill.get("Total Amount"), "500");
+    let payables = AccountingRepository::new(db.clone()).list_open_payables_for_company(c).unwrap();
+    assert_eq!(payables.len(), 1);
+
+    // A cash payment allocates to the open bill.
+    let mut pay = Document::new(c, Kind::CashPayment);
+    pay.set("Date", "2026-10-05");
+    pay.set("Vendor", "1 · Vendor");
+    pay.set("Cash Account", "1 · Cash");
+    pay.lines = vec![line(&[("Vendor", "1 · Vendor"), ("Amount", "200")])];
+    pay.status = "Posted".into();
+    let pay = s.save(&pay).unwrap();
+    assert_eq!(pay.number, "CP-1001");
+    let left: rust_decimal::Decimal = AccountingRepository::new(db.clone())
+        .list_open_payables_for_company(c)
+        .unwrap()
+        .iter()
+        .map(|p| p.amount - p.amount_paid)
+        .sum();
+    assert_eq!(left, dec!(300));
+}
+
+#[test]
+fn a_cash_receipt_pays_an_invoice_and_unposting_gives_the_payment_back() {
+    let (db, s, c) = setup();
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 10, 10).unwrap();
+    let mut invoice = sale(c);
+    invoice.status = "Posted".into();
+    let invoice = s.save(&invoice).unwrap();
+    let total = open_receivable(&db, c);
+    assert!(total > dec!(0));
+    let mut receipt = Document::new(c, Kind::CashReceipt);
+    receipt.set("Date", "2026-10-05");
+    receipt.set("Customer", "1 · Customer");
+    receipt.set("Cash Account", "1 · Cash");
+    receipt.lines = vec![line(&[("Customer", "1 · Customer"), ("Amount", "50")])];
+    receipt.status = "Posted".into();
+    let receipt = s.save(&receipt).unwrap();
+    assert_eq!(open_receivable(&db, c), total - dec!(50));
+    s.unpost(c, receipt.id.unwrap(), today).unwrap();
+    assert_eq!(open_receivable(&db, c), total, "the payment was given back");
+    let _ = invoice;
+}
+
+#[test]
+fn a_bank_payment_by_cheque_needs_a_cheque_number_and_date() {
+    let (_, s, c) = setup();
+    let mut p = Document::new(c, Kind::BankPayment);
+    p.set("Vendor", "1 · Vendor");
+    p.set("Payment Mode", "Cheque");
+    p.lines = vec![line(&[("Vendor", "1 · Vendor"), ("Amount", "10")])];
+    assert!(s.save(&p).unwrap_err().to_string().contains("cheque number"));
+    p.set("Cheque No", "000123");
+    p.set("Cheque Date", "");
+    assert!(s.save(&p).unwrap_err().to_string().contains("cheque date"));
+    p.set("Cheque Date", "2026-10-30");
+    assert!(s.save(&p).is_ok());
+    let mut transfer = Document::new(c, Kind::BankPayment);
+    transfer.set("Vendor", "1 · Vendor");
+    transfer.lines = vec![line(&[("Vendor", "1 · Vendor"), ("Amount", "10")])];
+    assert_eq!(transfer.get("Payment Mode"), "Online Transfer");
+    assert!(s.save(&transfer).is_ok(), "other modes need no cheque");
+}
+
+fn posted_voucher(s: &DocumentService, c: i64) -> Document {
+    let mut d = Document::new(c, Kind::JournalVoucher);
+    d.status = "Posted".into();
+    d.set("Date", "2026-10-04");
+    d.lines = vec![
+        line(&[("Account", "1 · Cash"), ("Debit", "100")]),
+        line(&[("Account", "6 · Sales"), ("Credit", "100")]),
+    ];
+    s.save(&d).unwrap()
+}
+
+#[test]
+fn reversing_a_posted_journal_voucher_nets_the_books_and_keeps_the_voucher() {
+    let (db, s, c) = setup();
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 10, 10).unwrap();
+    let voucher = posted_voucher(&s, c);
+    let entry = voucher.transaction_id.unwrap();
+    assert!(s.can_reverse(&voucher));
+    assert!(s.reversible_entries(c).unwrap().contains(&entry));
+    let reversal = s.reverse(c, voucher.id.unwrap(), today).unwrap();
+    assert_eq!(reversal.reverses_transaction_id, Some(entry));
+    let accounting = AccountingRepository::new(db.clone());
+    let original = accounting.get_transaction(entry).unwrap();
+    assert_eq!(
+        original.status,
+        memonbooks::backend::transactions::transaction_status::TransactionStatus::Reversed
+    );
+    let cash = accounting.general_ledger_for_account(1, dec!(0), today).unwrap();
+    assert_eq!(cash.last().unwrap().running_balance, dec!(0), "debit and reversal cancel");
+    let kept = s.get(c, voucher.id.unwrap()).unwrap();
+    assert_eq!(kept.status, "Posted", "the voucher stays on file");
+    assert!(!s.can_reverse(&kept), "no second reversal");
+    assert!(s.reverse(c, voucher.id.unwrap(), today).is_err());
+    assert!(!s.reversible_entries(c).unwrap().contains(&reversal.id.unwrap()), "a reversal is not reversed again");
+}
+
+#[test]
+fn a_reversed_voucher_can_still_be_unposted_and_other_documents_cannot_be_reversed() {
+    let (_, s, c) = setup();
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 10, 10).unwrap();
+    let voucher = posted_voucher(&s, c);
+    s.reverse(c, voucher.id.unwrap(), today).unwrap();
+    let draft = s.unpost(c, voucher.id.unwrap(), today).unwrap();
+    assert_eq!(draft.status, "Draft", "unpost skips the reversal already made");
+    let mut invoice = sale(c);
+    invoice.status = "Posted".into();
+    let invoice = s.save(&invoice).unwrap();
+    assert!(s.reverse(c, invoice.id.unwrap(), today).is_err());
+    assert!(s.reverse_entry(c, invoice.transaction_id.unwrap(), today).is_err());
+    assert!(!s.reversible_entries(c).unwrap().contains(&invoice.transaction_id.unwrap()));
+}
+
+#[test]
+fn a_manual_journal_entry_without_a_document_can_be_reversed() {
+    use memonbooks::backend::transactions::{transaction::Transaction, transaction_lines::TransactionLine, transaction_types::TransactionType};
+    let (db, s, c) = setup();
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 10, 10).unwrap();
+    let t = Transaction::new(c, TransactionType::ManualJournal, today)
+        .with_line(TransactionLine::debit(1, dec!(40)))
+        .with_line(TransactionLine::credit(6, dec!(40)));
+    let t = AccountingRepository::new(db).post_transaction(&t).unwrap();
+    let id = t.id.unwrap();
+    assert!(s.reversible_entries(c).unwrap().contains(&id));
+    assert!(s.reverse_entry(c, id, today).is_ok());
+    assert!(s.reverse_entry(c, id, today).is_err(), "already reversed");
+}
+
+#[test]
+fn archiving_sets_a_record_aside_without_touching_it_and_restoring_brings_it_back() {
+    let (_, s, c) = setup();
+    let mut invoice = sale(c);
+    invoice.status = "Posted".into();
+    let invoice = s.save(&invoice).unwrap();
+    let draft = s.save(&sale(c)).unwrap();
+    assert!(!invoice.archived && !draft.archived);
+    let ids = [invoice.id.unwrap(), draft.id.unwrap()];
+    assert_eq!(s.set_archived(c, &ids, true).unwrap(), 2, "a posted record can be archived");
+    assert_eq!(s.set_archived(c, &ids, true).unwrap(), 0, "already archived");
+    let listed = s.list(c, Kind::SaleInvoice).unwrap();
+    assert!(listed.iter().all(|d| d.archived));
+    let kept = s.get(c, invoice.id.unwrap()).unwrap();
+    assert_eq!((kept.status.as_str(), kept.revision), ("Posted", invoice.revision), "only the flag changed");
+    // Editing an archived draft keeps it archived.
+    let mut edited = s.get(c, draft.id.unwrap()).unwrap();
+    edited.set("Notes/Memo", "still archived");
+    let edited = s.save(&edited).unwrap();
+    assert!(s.get(c, edited.id.unwrap()).unwrap().archived);
+    assert_eq!(s.set_archived(c, &ids[..1], false).unwrap(), 1);
+    assert!(!s.get(c, ids[0]).unwrap().archived);
+    assert!(s.get(c, ids[1]).unwrap().archived);
 }

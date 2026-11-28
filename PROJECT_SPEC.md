@@ -440,7 +440,7 @@ Single theme for now (light/white). Token naming uses a `white_` prefix so a fut
 
 | Token | Hex | Role |
 |---|---|---|
-| `white_primary` | `#51A2FF` | Primary accent — buttons, active nav item, links, focus rings |
+| `white_primary` | `#51A2FF` (superseded: now `#2563EB`, see design.md 5.5) | Primary accent — buttons, active nav item, links, focus rings |
 | `white_positive_bg` | `#C6F1CE` | Success / positive background (badges, toasts, confirmations) |
 | `white_positive_front` | `#006400` | Success / positive text & icon color |
 | `white_negative_bg` | `#FFC8CE` | Error / negative background (validation errors, destructive confirmations) |

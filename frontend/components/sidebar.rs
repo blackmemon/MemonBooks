@@ -1,9 +1,9 @@
-//! App shell sidebar: a black, rounded panel (black in both themes, see
-//! the `sidebar_*` tokens in `colors.rs`) inset from the window edge. A
-//! logo row sits on top, then the primary and secondary nav groups (line
-//! icon plus label per row, active row on a lighter pill), and the
-//! signed-in user block, theme toggle and collapse button at the bottom.
-//! Collapsed, only the icons remain, centred.
+//! App shell sidebar (artifact `.sb`): a full-height rail on `--sb` with a
+//! 1 px `--sbb` right border, 260 px wide (68 px collapsed). A 64 px header
+//! holds the logo mark and name; nav rows are 36 px high with an 18 px
+//! icon (`.ni`), the active row on `--sba` in `--pri-ink`; a footer holds
+//! the signed-in user, theme toggle and collapse button. Collapsed, only
+//! the icons remain, centred.
 //!
 //! Labels never wrap: a label wider than its row is clipped, so the panel
 //! width itself grows with the type scale (`spacing::sidebar_width`).
@@ -16,7 +16,7 @@ use iced::{Alignment, Background, Border, Element, Length, Theme as IcedTheme};
 
 use crate::frontend::components::colors::Theme;
 use crate::frontend::components::typography;
-use crate::frontend::components::{fonts, icons, spacing, states};
+use crate::frontend::components::{badges, button as button_style, fonts, icons, logo, shadows, spacing, states};
 
 /// Sidebar widths at the base type scale, outer margin included.
 pub const EXPANDED_WIDTH: f32 = spacing::SIDEBAR_WIDTH;
@@ -26,6 +26,19 @@ pub const COLLAPSED_WIDTH: f32 = spacing::SIDEBAR_COLLAPSED_WIDTH;
 pub fn width(collapsed: bool) -> f32 {
     spacing::sidebar_width(collapsed)
 }
+
+/// Width for the layout in use: the 88 px compact rail, else expanded or
+/// icons-only.
+pub fn layout_width(collapsed: bool, compact: bool) -> f32 {
+    if compact {
+        spacing::grown(spacing::SIDEBAR_COMPACT_WIDTH)
+    } else {
+        width(collapsed)
+    }
+}
+
+/// Height of a compact-layout row (`.lay-compact .ni`).
+const COMPACT_ROW_HEIGHT: f32 = 56.0;
 
 #[derive(Clone, Copy)]
 pub struct NavEntry<'a> {
@@ -45,15 +58,28 @@ impl<'a> NavEntry<'a> {
     }
 }
 
+/// One labelled group of nav rows (`.gh` heading, then `.ni` rows).
+pub struct NavGroup<'a> {
+    pub label: &'a str,
+    /// Expanded (rows shown). A collapsed group keeps only its heading.
+    pub open: bool,
+    pub items: Vec<NavEntry<'a>>,
+}
+
 /// Everything the sidebar shows and every message it can send.
 pub struct Props<'a, Message> {
     pub app_name: &'a str,
     pub collapsed: bool,
+    /// `lay-compact`: an 88 px rail with the label under each icon.
+    pub compact: bool,
+    /// `lay-float`: a rounded, bordered, shadowed panel.
+    pub floating: bool,
     pub on_toggle_collapse: Message,
-    pub primary_items: Vec<NavEntry<'a>>,
-    pub on_select_primary: Box<dyn Fn(usize) -> Message + 'a>,
-    pub secondary_items: Vec<NavEntry<'a>>,
-    pub on_select_secondary: Box<dyn Fn(usize) -> Message + 'a>,
+    pub groups: Vec<NavGroup<'a>>,
+    /// Maps `(group index, item index)` to the message that opens it.
+    pub on_select: Box<dyn Fn(usize, usize) -> Message + 'a>,
+    /// Maps a group index to the message that folds or unfolds it.
+    pub on_toggle_group: Box<dyn Fn(usize) -> Message + 'a>,
     pub user_name: &'a str,
     pub user_subtitle: &'a str,
     pub on_user_click: Message,
@@ -67,85 +93,109 @@ pub fn view<'a, Message: Clone + 'a>(
     let Props {
         app_name,
         collapsed,
+        compact,
+        floating,
         on_toggle_collapse,
-        primary_items,
-        on_select_primary,
-        secondary_items,
-        on_select_secondary,
+        groups,
+        on_select,
+        on_toggle_group,
         user_name,
         user_subtitle,
         on_user_click,
         on_toggle_theme,
     } = props;
 
-    let navigation = column![
-        nav_group(theme, primary_items, collapsed, on_select_primary),
-        divider(theme),
-        nav_group(theme, secondary_items, collapsed, on_select_secondary),
-    ]
-    .spacing(spacing::SM);
+    // Compact is a rail too: no group names, no wordmark, stacked footer.
+    let rail = collapsed || compact;
+    let mut navigation = column![].spacing(spacing::SPACE_4);
+    for (index, group) in groups.into_iter().enumerate() {
+        navigation = navigation.push(group_heading(
+            theme,
+            group.label,
+            rail,
+            group.open,
+            on_toggle_group(index),
+        ));
+        if group.open || rail {
+            let select = &on_select;
+            navigation = navigation.push(nav_group(theme, group.items, collapsed, compact, |item| {
+                select(index, item)
+            }));
+        }
+    }
 
     let body = column![
-        logo_row(theme, app_name, collapsed),
-        nav_scroll(theme, navigation),
+        logo_row(theme, app_name, rail),
         divider(theme),
-        bottom(
+        container(nav_scroll(theme, navigation))
+            .padding(iced::Padding {
+                top: spacing::SPACE_12,
+                right: spacing::SPACE_12,
+                bottom: spacing::SPACE_8,
+                left: spacing::SPACE_12,
+            })
+            .height(Length::Fill),
+        divider(theme),
+        container(bottom(
             theme,
-            collapsed,
+            rail,
             user_name,
             user_subtitle,
             on_user_click,
             on_toggle_theme,
             on_toggle_collapse,
-        ),
+        ))
+        .padding(spacing::SPACE_12),
     ]
-    .spacing(spacing::SM)
     .width(Length::Fill)
     .height(Length::Fill);
 
     let panel = container(body)
-        .padding(spacing::SM)
         .width(Length::Fill)
         .height(Length::Fill)
         .clip(true)
-        .style(panel_style(theme));
+        .style(panel_style(theme, floating));
 
-    container(panel)
-        .padding(spacing::SM)
-        .width(Length::Fixed(width(collapsed)))
-        .height(Length::Fill)
-        .into()
+    let total = layout_width(collapsed, compact);
+    if floating {
+        // The border and shadow come from the panel; no separate divider.
+        return container(panel)
+            .width(Length::Fixed(total))
+            .height(Length::Fill)
+            .into();
+    }
+    row![
+        container(panel).width(Length::Fixed(total - 1.0)),
+        container(Space::with_width(Length::Fixed(spacing::SPACE_1)))
+            .height(Length::Fill)
+            .style(move |_iced_theme: &IcedTheme| container::Style {
+                background: Some(Background::Color(theme.sidebar_divider())),
+                ..container::Style::default()
+            }),
+    ]
+    .width(Length::Fixed(total))
+    .height(Length::Fill)
+    .into()
 }
 
-/// Logo mark and app name; the name is dropped when collapsed.
+/// `.sbh` / `.logo`: a 32 px `--pri` mark with the book glyph, then the
+/// app name; the name is dropped when collapsed. 64 px high.
 fn logo_row<'a, Message: 'a>(
     theme: Theme,
-    app_name: &'a str,
+    _app_name: &'a str,
     collapsed: bool,
 ) -> Element<'a, Message> {
-    let mark = icons::icon(icons::LOGO_BOOK)
-        .size(typography::title())
-        .color(theme.sidebar_text());
     let content: Element<'a, Message> = if collapsed {
-        container(mark)
+        container(logo::mark(theme.sidebar_text()))
             .width(Length::Fill)
             .center_x(Length::Fill)
             .into()
     } else {
-        row![
-            mark,
-            text(app_name)
-                .size(typography::app_name())
-                .color(theme.sidebar_text())
-                .font(fonts::BOLD)
-                .wrapping(Wrapping::None),
-        ]
-        .spacing(spacing::SM)
-        .align_y(Alignment::Center)
-        .into()
+        logo::wordmark(theme.sidebar_text())
     };
     container(content)
-        .padding([spacing::MD, spacing::SPACE_12])
+        .padding([0.0, spacing::MD])
+        .center_y(Length::Fixed(spacing::grown(spacing::TOP_BAR_HEIGHT)))
         .width(Length::Fill)
         .into()
 }
@@ -155,13 +205,55 @@ fn nav_group<'a, Message: Clone + 'a>(
     theme: Theme,
     items: Vec<NavEntry<'a>>,
     collapsed: bool,
-    on_select: Box<dyn Fn(usize) -> Message + 'a>,
+    compact: bool,
+    on_select: impl Fn(usize) -> Message,
 ) -> Element<'a, Message> {
-    let mut group = column![].spacing(spacing::XS);
+    let mut group = column![].spacing(spacing::SPACE_2);
     for (index, item) in items.into_iter().enumerate() {
-        group = group.push(nav_row(theme, item, collapsed, on_select(index)));
+        group = group.push(nav_row(theme, item, collapsed, compact, on_select(index)));
     }
     group.into()
+}
+
+/// `.gh`: the group's name in 11 px uppercase muted text with a chevron at
+/// the right (down when open, right when folded); collapsed, a hairline.
+fn group_heading<'a, Message: Clone + 'a>(
+    theme: Theme,
+    label: &'a str,
+    rail: bool,
+    open: bool,
+    on_toggle: Message,
+) -> Element<'a, Message> {
+    if rail {
+        return container(divider(theme))
+            .padding([spacing::SPACE_8, spacing::SPACE_12])
+            .into();
+    }
+    let chevron = icons::icon(if open { icons::CARET_DOWN } else { icons::CHEVRON_RIGHT })
+        .size(typography::label())
+        .color(theme.sidebar_muted());
+    button(
+        row![
+            text(label.to_uppercase())
+                .size(typography::filter_count())
+                .font(fonts::MEDIUM)
+                .color(theme.sidebar_muted())
+                .wrapping(Wrapping::None),
+            Space::with_width(Length::Fill),
+            chevron,
+        ]
+        .align_y(Alignment::Center),
+    )
+    .padding(iced::Padding {
+        top: spacing::SPACE_10,
+        right: spacing::SPACE_12,
+        bottom: spacing::SPACE_6,
+        left: spacing::SPACE_12,
+    })
+    .width(Length::Fill)
+    .style(button_style::bare(theme))
+    .on_press(on_toggle)
+    .into()
 }
 
 /// A single menu row: icon slot, then the label (omitted when collapsed).
@@ -169,32 +261,71 @@ fn nav_row<'a, Message: Clone + 'a>(
     theme: Theme,
     item: NavEntry<'a>,
     collapsed: bool,
+    compact: bool,
     on_press: Message,
 ) -> Element<'a, Message> {
+    let ink = if item.active {
+        theme.primary_ink()
+    } else {
+        theme.sidebar_icon()
+    };
     let glyph = icons::icon(item.icon)
-        .size(typography::emphasis())
-        .color(theme.sidebar_text())
+        .size(typography::icon())
+        .color(ink)
         .width(Length::Fixed(spacing::sidebar_icon_slot()))
         .align_x(Alignment::Center);
+    if compact {
+        // Icon over a small centred label, 56 px high.
+        let label = text(item.label)
+            .size(typography::micro())
+            .color(if item.active {
+                theme.primary_ink()
+            } else {
+                theme.sidebar_text()
+            })
+            .align_x(Alignment::Center)
+            .wrapping(Wrapping::None);
+        return button(
+            container(
+                column![glyph, label]
+                    .spacing(spacing::SPACE_4)
+                    .align_x(Alignment::Center),
+            )
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+        )
+        .padding([0.0, spacing::SPACE_2])
+        .width(Length::Fill)
+        .height(Length::Fixed(spacing::grown(COMPACT_ROW_HEIGHT)))
+        .clip(true)
+        .style(row_style(theme, item.active))
+        .on_press(on_press)
+        .into();
+    }
     let content: Element<'a, Message> = if collapsed {
         container(glyph)
             .width(Length::Fill)
             .center_x(Length::Fill)
             .into()
     } else {
-        row![
-            glyph,
-            text(item.label)
-                .size(typography::label())
-                .color(theme.sidebar_text())
-                .wrapping(Wrapping::None),
-        ]
-        .spacing(spacing::SM)
-        .align_y(Alignment::Center)
-        .into()
+        let mut label = text(item.label)
+            .size(typography::label())
+            .color(if item.active {
+                theme.primary_ink()
+            } else {
+                theme.sidebar_text()
+            })
+            .wrapping(Wrapping::None);
+        if item.active {
+            label = label.font(fonts::MEDIUM);
+        }
+        row![glyph, label]
+            .spacing(spacing::SPACE_12)
+            .align_y(Alignment::Center)
+            .into()
     };
     button(content)
-        .padding([spacing::SPACE_10, spacing::SPACE_12])
+        .padding([spacing::SPACE_8, spacing::SPACE_12])
         .width(Length::Fill)
         .clip(true)
         .style(row_style(theme, item.active))
@@ -282,11 +413,7 @@ fn user_block<'a, Message: Clone + 'a>(
     user_subtitle: &'a str,
     on_press: Message,
 ) -> Element<'a, Message> {
-    let avatar = icons::icon(icons::USER)
-        .size(typography::emphasis())
-        .color(theme.sidebar_text())
-        .width(Length::Fixed(spacing::sidebar_icon_slot()))
-        .align_x(Alignment::Center);
+    let avatar: Element<'a, Message> = badges::initials_avatar(theme, user_name, spacing::AVATAR_SIZE);
     let content: Element<'a, Message> = if collapsed {
         container(avatar)
             .width(Length::Fill)
@@ -299,7 +426,7 @@ fn user_block<'a, Message: Clone + 'a>(
                 text(user_name)
                     .size(typography::profile_name())
                     .color(theme.sidebar_text())
-                    .font(fonts::BOLD)
+                    .font(fonts::MEDIUM)
                     .wrapping(Wrapping::None),
                 text(user_subtitle)
                     .size(typography::caption())
@@ -312,15 +439,15 @@ fn user_block<'a, Message: Clone + 'a>(
                 .size(typography::emphasis())
                 .color(theme.sidebar_muted()),
         ]
-        .spacing(spacing::SM)
+        .spacing(spacing::SPACE_10)
         .align_y(Alignment::Center)
         .into()
     };
     button(content)
-        .padding([spacing::SPACE_10, spacing::SPACE_12])
+        .padding(spacing::SPACE_6)
         .width(Length::Fill)
         .clip(true)
-        .style(row_style(theme, false))
+        .style(button_style::profile_card(theme))
         .on_press(on_press)
         .into()
 }
@@ -333,50 +460,42 @@ fn icon_button<'a, Message: Clone + 'a>(
 ) -> Element<'a, Message> {
     button(
         icons::icon(glyph)
-            .size(typography::emphasis())
-            .color(theme.sidebar_text())
+            .size(typography::icon())
+            .color(theme.sidebar_icon())
             .width(Length::Fixed(spacing::sidebar_icon_slot()))
             .align_x(Alignment::Center),
     )
-    .padding([spacing::SPACE_10, spacing::SPACE_12])
+    .padding([spacing::SPACE_8, spacing::SPACE_12])
     .style(row_style(theme, false))
     .on_press(on_press)
     .into()
 }
 
-/// The black rounded panel.
-fn panel_style(theme: Theme) -> impl Fn(&IcedTheme) -> container::Style {
+/// `.sb`: the `--sb` rail.
+fn panel_style(theme: Theme, floating: bool) -> impl Fn(&IcedTheme) -> container::Style {
     move |_iced_theme: &IcedTheme| container::Style {
         background: Some(Background::Color(theme.sidebar_bg())),
-        border: Border {
-            radius: spacing::SIDEBAR_RADIUS.into(),
-            ..Border::default()
+        border: if floating {
+            Border {
+                color: theme.sidebar_divider(),
+                width: 1.0,
+                radius: states::RADIUS_FLOAT.into(),
+            }
+        } else {
+            Border::default()
+        },
+        shadow: if floating {
+            shadows::menu(theme)
+        } else {
+            iced::Shadow::default()
         },
         ..container::Style::default()
     }
 }
 
-/// Row/button look: transparent, a lighter tint on hover, lighter still
-/// when active (an active row keeps its tint under the pointer).
+/// `.ni` / `.ni.on`: see [`button_style::nav_item`].
 fn row_style(theme: Theme, active: bool) -> impl Fn(&IcedTheme, Status) -> ButtonStyle {
-    move |_iced_theme: &IcedTheme, status: Status| {
-        let tint = if active {
-            Some(theme.sidebar_active())
-        } else if matches!(status, Status::Hovered | Status::Pressed) {
-            Some(theme.sidebar_hover())
-        } else {
-            None
-        };
-        ButtonStyle {
-            background: tint.map(Background::Color),
-            text_color: theme.sidebar_text(),
-            border: Border {
-                radius: states::RADIUS_LG.into(),
-                ..Border::default()
-            },
-            shadow: iced::Shadow::default(),
-        }
-    }
+    button_style::nav_item(theme, active)
 }
 
 /// Scroll bar for the black panel: no rail, a muted-grey thumb.
@@ -385,7 +504,7 @@ fn scroll_style(theme: Theme) -> impl Fn(&IcedTheme, scrollable::Status) -> scro
         let mut style = scrollable::default(iced_theme, status);
         style.container = container::Style::default();
         style.vertical_rail.background = None;
-        style.vertical_rail.scroller.color = theme.sidebar_active();
+        style.vertical_rail.scroller.color = theme.sidebar_divider();
         style
     }
 }
@@ -414,17 +533,29 @@ mod tests {
             .collect()
     }
 
-    fn build(theme: Theme, collapsed: bool) -> Element<'static, Msg> {
+    fn build(theme: Theme, collapsed: bool, compact: bool, floating: bool) -> Element<'static, Msg> {
         view(
             theme,
             Props {
                 app_name: "MemonBooks",
                 collapsed,
+                compact,
+                floating,
                 on_toggle_collapse: Msg,
-                primary_items: entries(30),
-                on_select_primary: Box::new(|_| Msg),
-                secondary_items: entries(4),
-                on_select_secondary: Box::new(|_| Msg),
+                groups: vec![
+                    NavGroup {
+                        open: true,
+                        label: "Overview",
+                        items: entries(30),
+                    },
+                    NavGroup {
+                        open: false,
+                        label: "Business",
+                        items: entries(4),
+                    },
+                ],
+                on_select: Box::new(|_, _| Msg),
+                on_toggle_group: Box::new(|_| Msg),
                 user_name: "Administrator",
                 user_subtitle: "Signed in",
                 on_user_click: Msg,
@@ -442,9 +573,14 @@ mod tests {
         for window in [640.0, 900.0, 1366.0, 1920.0] {
             font_scale::set_window_width(window);
             for theme in [Theme::Light, Theme::Dark] {
-                for collapsed in [false, true] {
-                    let _element = build(theme, collapsed);
-                    assert!(width(collapsed) > 0.0);
+                for (collapsed, compact, floating) in [
+                    (false, false, false),
+                    (true, false, false),
+                    (false, true, false),
+                    (false, false, true),
+                ] {
+                    let _element = build(theme, collapsed, compact, floating);
+                    assert!(layout_width(collapsed, compact) > 0.0);
                 }
             }
         }
@@ -466,7 +602,13 @@ mod tests {
             active.background,
             Some(Background::Color(theme.sidebar_active()))
         );
-        assert_eq!(active.text_color, theme.sidebar_text());
+        assert_eq!(active.text_color, theme.primary_ink());
+    }
+
+    #[test]
+    fn the_compact_rail_sits_between_icons_only_and_full() {
+        assert!(width(true) < layout_width(false, true));
+        assert!(layout_width(false, true) < width(false));
     }
 
     #[test]

@@ -12,13 +12,47 @@ use iced::{border, Background, Border, Theme as IcedTheme};
 use crate::frontend::components::colors::Theme;
 use crate::frontend::components::table;
 
-use crate::frontend::components::spacing;
+use crate::frontend::components::{spacing, states};
 
 pub fn bar() -> Scrollbar {
     Scrollbar::new()
         .width(spacing::SCROLLBAR_WIDTH)
         .scroller_width(spacing::SCROLLBAR_WIDTH)
         .spacing(0.0)
+}
+
+/// A scroll area's bar in artifact colours: a transparent rail with a
+/// `--mfg` thumb (darker while hovered or dragged), fully rounded.
+pub fn style(
+    theme: Theme,
+) -> impl Fn(&IcedTheme, iced::widget::scrollable::Status) -> iced::widget::scrollable::Style {
+    use iced::widget::scrollable::{default, Status};
+    move |iced_theme: &IcedTheme, status: Status| {
+        let mut style = default(iced_theme, status);
+        let active = matches!(
+            status,
+            Status::Hovered {
+                is_horizontal_scrollbar_hovered: true,
+                ..
+            } | Status::Hovered {
+                is_vertical_scrollbar_hovered: true,
+                ..
+            } | Status::Dragged { .. }
+        );
+        let thumb = if active {
+            table::scrollbar_thumb_hover(theme)
+        } else {
+            table::scrollbar_thumb(theme)
+        };
+        for rail in [&mut style.vertical_rail, &mut style.horizontal_rail] {
+            rail.background = Some(Background::Color(table::scrollbar_track(theme)));
+            rail.border.radius = border::Radius::from(states::RADIUS_PILL);
+            rail.scroller.color = thumb;
+            rail.scroller.border.radius = border::Radius::from(states::RADIUS_PILL);
+        }
+        style.gap = Some(Background::Color(table::scrollbar_track(theme)));
+        style
+    }
 }
 
 pub fn vertical() -> Direction {
@@ -62,6 +96,22 @@ pub fn row_track(theme: Theme) -> impl Fn(&IcedTheme, Status) -> vertical_slider
                 border_width: 0.0,
                 border_color: theme.transparent(),
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_scroll_style_has_a_transparent_rail_and_a_rounded_thumb() {
+        use iced::widget::scrollable::Status;
+        for theme in [Theme::Light, Theme::Dark] {
+            let style = style(theme)(&IcedTheme::Light, Status::Active);
+            let rail = style.horizontal_rail;
+            assert_eq!(rail.background, Some(Background::Color(theme.transparent())));
+            assert_eq!(rail.scroller.border.radius, border::Radius::from(states::RADIUS_PILL));
         }
     }
 }

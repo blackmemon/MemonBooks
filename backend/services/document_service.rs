@@ -7,12 +7,13 @@ use crate::backend::repositories::{
 use crate::backend::transactions::documents::*;
 use crate::backend::transactions::{
     transaction::Transaction, transaction_lines::TransactionLine,
-    transaction_types::TransactionType,
+    transaction_status::TransactionStatus, transaction_types::TransactionType,
 };
 use crate::database::database::Database;
 use rust_decimal::Decimal;
 #[derive(Clone)]
 pub struct DocumentService {
+    db: Database,
     repo: DocumentRepository,
     accounting: AccountingRepository,
 }
@@ -88,22 +89,180 @@ impl DocumentService {
     pub fn new(db: Database) -> Self {
         Self {
             repo: DocumentRepository::new(db.clone()),
-            accounting: AccountingRepository::new(db),
+            accounting: AccountingRepository::new(db.clone()),
+            db,
         }
     }
     pub fn list(&self, company: i64, kind: Kind) -> AppResult<Vec<Document>> {
         self.repo.list(company, kind)
     }
+    /// An item's unit and category must come from the Units of Measure and
+    /// Item Categories lists once those lists have records.
+    fn check_item_masters(&self, d: &Document) -> AppResult<()> {
+        use crate::backend::master_lists::{ListKind, MasterListRepository};
+        if d.kind != Kind::Item {
+            return Ok(());
+        }
+        let lists = MasterListRepository::new(self.db.clone());
+        for (list, field, what) in [
+            (ListKind::Units, "Unit of Measure", "unit from Units of Measure"),
+            (ListKind::Categories, "Category", "category from Item Categories"),
+        ] {
+            let names: Vec<String> = lists
+                .list(d.company_id, list)?
+                .into_iter()
+                .filter(|r| r.is_active())
+                .map(|r| r.name)
+                .collect();
+            if !names.is_empty() && !names.iter().any(|n| n == d.get(field)) {
+                return Err(AppError::Validation(format!("Choose a {what}.")));
+            }
+        }
+        Ok(())
+    }
+
     pub fn save(&self, d: &Document) -> AppResult<Document> {
         let mut d = d.clone();
         d.validate()?;
-        let posting = if (d.status == "Posted" && d.kind.posts()) || d.status == "Paid" {
+        self.check_item_masters(&d)?;
+        let auto_post = d.kind == Kind::Payroll
+            && d.status == "Approved"
+            && crate::backend::master_lists::settings_store::SettingsStore::new(self.db.clone())
+                .payroll_auto_post(d.company_id);
+        let posting = if (d.status == "Posted" && d.kind.posts()) || d.status == "Paid" || auto_post {
             Some(self.posting(&d)?)
         } else {
             None
         };
-        self.repo.save(&d, posting.as_ref())
+        let saved = self.repo.save(&d, posting.as_ref())?;
+        crate::backend::audit::audit_logs::record_change(
+            &self.db,
+            None,
+            "document_saved",
+            saved.kind.label(),
+            &saved.number,
+            &saved.status,
+        );
+        Ok(saved)
     }
+    /// Whether a record can be unposted: it posted to the ledger and has not
+    /// been unposted yet.
+    pub fn can_unpost(d: &Document) -> bool {
+        d.kind.posts() && d.transaction_id.is_some() && d.status != d.kind.statuses()[0]
+    }
+
+    /// Unpost: the ledger entry is reversed (a new entry dated `on`, the
+    /// original stays as history), sub-ledger rows and stock go back, and the
+    /// record is a Draft again that can be edited.
+    pub fn unpost(&self, company: i64, id: i64, on: chrono::NaiveDate) -> AppResult<Document> {
+        let d = self.repo.get(company, id)?;
+        if !Self::can_unpost(&d) {
+            return invalid("Only a posted record can be unposted");
+        }
+        let transaction_id = d
+            .transaction_id
+            .ok_or_else(|| AppError::Validation("This record has no posting to undo".into()))?;
+        // A voucher already reversed through Reverse keeps that reversal.
+        if self.accounting.get_transaction(transaction_id)?.status == TransactionStatus::Posted {
+            self.accounting.reverse_transaction(transaction_id, on)?;
+        }
+        let unposted = self.repo.mark_unposted(company, id)?;
+        crate::backend::audit::audit_logs::record_change(&self.db, None, "document_unposted", unposted.kind.label(), &unposted.number, "Back to Draft; ledger entry reversed");
+        Ok(unposted)
+    }
+
+    /// Whether the record's ledger entry can be reversed while the record
+    /// stays on file: a journal voucher that is Posted and not yet reversed.
+    pub fn can_reverse(&self, d: &Document) -> bool {
+        d.kind == Kind::JournalVoucher
+            && d.status == "Posted"
+            && d.transaction_id.is_some_and(|t| {
+                self.accounting
+                    .get_transaction(t)
+                    .is_ok_and(|t| t.status == TransactionStatus::Posted)
+            })
+    }
+
+    /// Ledger entries the Reverse action is offered on: posted, not themselves
+    /// a reversal, and either made by a posted journal voucher or entered
+    /// directly (a manual journal). Entries a trade or money document made are
+    /// taken back by that document's Unpost, which also fixes its sub-ledgers.
+    pub fn reversible_entries(&self, company: i64) -> AppResult<Vec<i64>> {
+        let vouchers: std::collections::HashSet<i64> = self
+            .repo
+            .transactions_of(company, Kind::JournalVoucher)?
+            .into_iter()
+            .filter(|(_, status)| status == "Posted")
+            .map(|(t, _)| t)
+            .collect();
+        let made_by_documents: std::collections::HashSet<i64> =
+            self.repo.posted_numbers(company)?.into_iter().map(|(t, _, _)| t).collect();
+        Ok(self
+            .accounting
+            .list_transactions_for_company(company)?
+            .into_iter()
+            .filter(|t| t.status == TransactionStatus::Posted && t.reverses_transaction_id.is_none())
+            .filter_map(|t| {
+                let id = t.id?;
+                (vouchers.contains(&id)
+                    || (!made_by_documents.contains(&id) && t.transaction_type == TransactionType::ManualJournal))
+                .then_some(id)
+            })
+            .collect())
+    }
+
+    /// Reverses one ledger entry (a new entry dated `on` that mirrors it; the
+    /// original is marked Reversed and kept as history).
+    pub fn reverse_entry(&self, company: i64, transaction_id: i64, on: chrono::NaiveDate) -> AppResult<Transaction> {
+        if !self.reversible_entries(company)?.contains(&transaction_id) {
+            return invalid("Only a posted journal entry that is not yet reversed can be reversed; unpost the document that made any other entry");
+        }
+        let reversal = self.accounting.reverse_transaction(transaction_id, on)?;
+        crate::backend::audit::audit_logs::record_change(
+            &self.db,
+            None,
+            "entry_reversed",
+            "Journal entry",
+            &transaction_id.to_string(),
+            &format!("Reversed by entry {}", reversal.id.unwrap_or_default()),
+        );
+        Ok(reversal)
+    }
+
+    /// Reverses a posted journal voucher's entry; the voucher stays Posted
+    /// on file and the books net to nothing.
+    pub fn reverse(&self, company: i64, id: i64, on: chrono::NaiveDate) -> AppResult<Transaction> {
+        let d = self.repo.get(company, id)?;
+        if d.kind != Kind::JournalVoucher {
+            return invalid("Only a journal voucher can be reversed; unpost other records");
+        }
+        let transaction_id = d.transaction_id.filter(|_| d.status == "Posted");
+        let Some(transaction_id) = transaction_id else {
+            return invalid("Only a posted journal voucher can be reversed");
+        };
+        self.reverse_entry(company, transaction_id, on)
+    }
+
+    /// Archive (`true`) or restore (`false`) records; returns how many changed.
+    pub fn set_archived(&self, company: i64, ids: &[i64], archived: bool) -> AppResult<usize> {
+        let changed = self.repo.set_archived(company, ids, archived)?;
+        if changed > 0 {
+            crate::backend::audit::audit_logs::record_change(
+                &self.db,
+                None,
+                if archived { "document_archived" } else { "document_restored" },
+                "Documents",
+                &changed.to_string(),
+                if archived { "Archived" } else { "Restored" },
+            );
+        }
+        Ok(changed)
+    }
+
+    pub fn get(&self, company: i64, id: i64) -> AppResult<Document> {
+        self.repo.get(company, id)
+    }
+
     pub fn delete(&self, company: i64, ids: &[i64]) -> AppResult<usize> {
         self.repo.delete(company, ids)
     }
@@ -175,6 +334,31 @@ impl DocumentService {
             }
         }
         Ok((created, skipped))
+    }
+    /// The accounting entries `d` would make: `(account name, debit, credit)`,
+    /// for the form's Preview Entries. `None` for a kind that does not post.
+    pub fn preview_entries(&self, d: &Document) -> AppResult<Option<Vec<(String, Decimal, Decimal)>>> {
+        let mut d = d.clone();
+        d.validate()?;
+        if !d.kind.posts() {
+            return Ok(None);
+        }
+        let entry = self.posting(&d)?;
+        let accounts = self.accounting.list_accounts_for_company(d.company_id)?;
+        Ok(Some(
+            entry
+                .lines
+                .iter()
+                .map(|l| {
+                    let name = accounts
+                        .iter()
+                        .find(|a| a.id == Some(l.account_id))
+                        .map(|a| format!("{} {}", a.account_code, a.account_name))
+                        .unwrap_or_else(|| format!("Account {}", l.account_id));
+                    (name, l.debit, l.credit)
+                })
+                .collect(),
+        ))
     }
     fn posting(&self, d: &Document) -> AppResult<Transaction> {
         use Kind::*;

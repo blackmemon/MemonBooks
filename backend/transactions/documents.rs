@@ -124,7 +124,7 @@ impl Kind {
             Self::PurchaseOrder => "PO",
             Self::PurchaseInvoice => "PI",
             Self::PurchaseReturn => "PR",
-            Self::GoodsReceipt => "GRN",
+            Self::GoodsReceipt => "GR",
             Self::CashReceipt => "CR",
             Self::BankReceipt => "BR",
             Self::CashPayment => "CP",
@@ -375,11 +375,15 @@ impl Kind {
                 "Emergency Contact Phone",
                 "Department",
                 "Designation",
+                "Role",
+                "Reports To",
+                "Team Members",
                 "Employee Type",
                 "Hire Date",
                 "Leave Date",
                 "Pay Schedule",
                 "Work Location",
+                "Shift",
                 "Transport Mode",
                 "Experience Type",
                 "Previous Company",
@@ -558,6 +562,8 @@ impl Kind {
             _ => vec![],
         }
     }
+    /// The statuses a record of this kind moves through, from the artifact's
+    /// document-type table (`DT[..].st`).
     pub fn statuses(self) -> &'static [&'static str] {
         match self {
             Self::Employee
@@ -569,13 +575,40 @@ impl Kind {
             Self::Trip => &["Draft", "Planned", "Completed", "Cancelled"],
             Self::Expense => &["Draft", "Not Submitted", "Submitted"],
             Self::Payroll => &["Draft", "Approved", "Paid"],
-            _ => &[
+            Self::Quotation => &["Draft", "Sent", "Accepted", "Rejected"],
+            Self::SaleOrder => &["Draft", "Confirmed", "Delivered", "Cancelled"],
+            Self::DeliveryChallan => &["Draft", "Dispatched", "Delivered"],
+            Self::SaleInvoice | Self::PurchaseInvoice => &["Draft", "Posted", "Paid"],
+            Self::SaleReturn | Self::PurchaseReturn => &["Draft", "Approved", "Posted"],
+            Self::PurchaseOrder => &["Draft", "Sent", "Received", "Cancelled"],
+            Self::GoodsReceipt => &["Draft", "Received", "Posted"],
+            Self::CashReceipt | Self::BankReceipt | Self::CashPayment | Self::BankPayment => {
+                &["Draft", "Posted"]
+            }
+            Self::JournalVoucher => &[
                 "Draft",
                 "Pending Approval",
                 "Approved",
                 "Posted",
                 "Cancelled",
             ],
+        }
+    }
+    /// Whether this is one of the 14 trade, money and journal document types.
+    pub fn is_document(self) -> bool {
+        SALE.contains(&self) || PURCHASE.contains(&self) || MONEY.contains(&self)
+    }
+    /// Whether a record of this kind in `status` moves stock, and which way
+    /// (`1` in, `-1` out, `0` none) -- the artifact's `stockEffects`.
+    pub fn stock_direction(self, status: &str, from_challan: bool) -> i32 {
+        match (self, status) {
+            (Self::DeliveryChallan, "Dispatched" | "Delivered") => -1,
+            (Self::SaleInvoice, "Posted" | "Paid") if !from_challan => -1,
+            (Self::SaleReturn, "Posted") => 1,
+            (Self::GoodsReceipt, "Received" | "Posted") => 1,
+            (Self::PurchaseInvoice, "Posted" | "Paid") if !from_challan => 1,
+            (Self::PurchaseReturn, "Posted") => -1,
+            _ => 0,
         }
     }
 }
@@ -591,6 +624,9 @@ pub struct Document {
     pub attachments: Vec<String>,
     pub transaction_id: Option<i64>,
     pub revision: i64,
+    /// Set aside from the lists' working tabs (the Archived tab); a posted
+    /// record can be archived too, since nothing about it changes.
+    pub archived: bool,
 }
 impl Document {
     pub fn new(company_id: i64, kind: Kind) -> Self {
@@ -605,6 +641,7 @@ impl Document {
             attachments: vec![],
             transaction_id: None,
             revision: 0,
+            archived: false,
         };
         for f in kind.headers().into_iter().chain(kind.footers()) {
             let value = if matches!(
@@ -616,6 +653,12 @@ impl Document {
                 Utc::now().date_naive().to_string()
             } else if f == "Period" {
                 Utc::now().format("%Y-%m").to_string()
+            } else if f == "Payment Mode" {
+                "Online Transfer".to_string()
+            } else if f == "Cheque Date" {
+                String::new()
+            } else if kind == Kind::Employee && f == "Role" {
+                "Staff".to_string()
             } else if kind == Kind::Item && f == "Category" {
                 "Product".to_string()
             } else if kind == Kind::Item && f == "Sub-Category" {
@@ -829,6 +872,16 @@ impl Document {
                 }
             }
         }
+        if matches!(self.kind, Kind::BankPayment | Kind::BankReceipt)
+            && self.get("Payment Mode") == "Cheque"
+        {
+            if self.get("Cheque No").trim().is_empty() {
+                return invalid("Enter the cheque number.");
+            }
+            if self.get("Cheque Date").trim().is_empty() {
+                return invalid("Enter the cheque date.");
+            }
+        }
         for key in ["Email", "Email Address"] {
             let email = self.get(key);
             if !email.is_empty()
@@ -985,6 +1038,7 @@ pub fn numeric_field(s: &str) -> bool {
                 | "Ordered"
                 | "Delivered"
                 | "Unit Cost"
+                | "Team Members"
                 | "Days Worked"
                 | "Leave Days"
                 | "Absence Days"
@@ -1039,10 +1093,11 @@ pub fn options(s: &str) -> &'static [&'static str] {
         "Price Type" => &["Retail", "Wholesale", "Custom"],
         "Shipping Via" => &["Road", "Air", "Sea", "Courier"],
         "Receipt Type" => &["Party", "Petty", "Multiparty"],
-        "Payment Mode" => &["Cash", "Cheque", "NEFT", "RTGS", "UPI"],
+        "Payment Mode" => &["Cash", "Cheque", "Online Transfer", "Card"],
         "Voucher Type" => &["Adjustment", "Transfer", "Accrual", "Opening", "Closing"],
         "Gender" => &["Male", "Female"],
         "Marital Status" => &["Single", "Married"],
+        "Role" => &["Administrator", "Manager", "Staff", "Viewer"],
         "Employee Type" => &["Full-time", "Part-time", "Contract"],
         "Pay Schedule" => &["Monthly", "Weekly"],
         "Transport Mode" => &["Public", "Own", "Company"],

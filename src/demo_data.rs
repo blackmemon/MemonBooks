@@ -115,6 +115,8 @@ fn run_clear(conn: &mut Connection) -> AppResult<ClearSummary> {
         "assets",
         "tax_rates",
         "tax_transactions",
+        "company_profiles",
+        "disclosures",
     ] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE company_id IN ({company_filter})"),
@@ -193,6 +195,12 @@ fn run_clear(conn: &mut Connection) -> AppResult<ClearSummary> {
         "DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE display_name LIKE 'DEMO-%')",
         [],
     )?;
+    for table in ["audit_logs", "access_reviews"] {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE user_id IN (SELECT id FROM users WHERE display_name LIKE 'DEMO-%')"),
+            [],
+        )?;
+    }
     summary.users_removed =
         tx.execute("DELETE FROM users WHERE display_name LIKE 'DEMO-%'", [])? as i64;
     tx.execute(

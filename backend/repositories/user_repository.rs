@@ -76,6 +76,11 @@ impl UserRepository {
         Self { db }
     }
 
+    /// The database, for writing audit events next to user changes.
+    pub fn database(&self) -> &Database {
+        &self.db
+    }
+
     // -- roles ----------------------------------------------------------
 
     /// Inserts the role and its permission grants as one atomic write.

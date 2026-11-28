@@ -6,13 +6,15 @@ use iced::Element;
 use crate::backend::core::validation::Validate;
 use crate::backend::organization::companies::Company;
 use crate::backend::services::organization_service::OrganizationService;
+use crate::frontend::components::appearance::{self, Appearance, ACCENTS, DENSITIES, LAYOUTS};
 use crate::frontend::components::button as button_style;
 use crate::frontend::components::colors::Theme;
 use crate::frontend::components::dropdown;
 use crate::frontend::components::font_scale::{self, FontScale};
 use crate::frontend::components::inputs;
-use crate::frontend::components::spacing;
 use crate::frontend::components::typography;
+use crate::frontend::components::{card_blocks, labels};
+use crate::frontend::components::spacing;
 use crate::frontend::views::Ctx;
 
 #[derive(Debug, Clone, Default)]
@@ -30,6 +32,7 @@ pub enum Message {
     LegalNameChanged(String),
     ThemeChanged(Theme),
     FontScaleChanged(FontScale),
+    AppearanceChanged(Appearance),
     Save,
 }
 
@@ -38,6 +41,14 @@ pub enum Event {
     None,
     ThemeChanged(Theme),
     FontScaleChanged(FontScale),
+    AppearanceChanged(Appearance),
+}
+
+impl State {
+    /// The last success message, for the toast.
+    pub fn message(&self) -> Option<String> {
+        self.message.clone()
+    }
 }
 
 pub fn load(ctx: &Ctx) -> State {
@@ -63,6 +74,7 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx) -> Event {
         Message::LegalNameChanged(value) => state.legal_name_input = value,
         Message::ThemeChanged(theme) => return Event::ThemeChanged(theme),
         Message::FontScaleChanged(scale) => return Event::FontScaleChanged(scale),
+        Message::AppearanceChanged(value) => return Event::AppearanceChanged(value),
         Message::Save => {
             let Some(company) = state.company.clone() else {
                 return Event::None;
@@ -85,7 +97,7 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx) -> Event {
             match service.update_company(&updated) {
                 Ok(()) => {
                     state.company = Some(updated);
-                    state.message = Some("Saved.".to_string());
+                    state.message = Some("Settings saved".to_string());
                     state.error = None;
                 }
                 Err(err) => {
@@ -128,39 +140,105 @@ pub fn view(state: &State, theme: Theme, font_scale: FontScale) -> Element<'_, M
             .width(iced::Length::Fixed(180.0))
             .into();
 
-    let mut content = column![
-        text("Company Settings").size(typography::title()),
-        text(format!("Base currency: {}", company.base_currency_code)).size(typography::emphasis()),
-        text("Name"),
+    let company_form = column![
+        labels::field_label(theme, "Name"),
         text_input("Company name", &state.name_input)
             .style(inputs::text(theme))
             .on_input(Message::NameChanged)
-            .padding(spacing::SM),
-        text("Legal name"),
+            .padding([spacing::SPACE_10, spacing::SPACE_12]),
+        labels::field_label(theme, "Legal name"),
         text_input("Legal name (optional)", &state.legal_name_input)
             .style(inputs::text(theme))
             .on_input(Message::LegalNameChanged)
-            .padding(spacing::SM),
-        text("Appearance").size(typography::label()),
-        row![light_theme_button, dark_theme_button].spacing(spacing::SM),
-        text("Font Size").size(typography::label()),
-        font_size_picker,
-        button(text("Save"))
-            .style(button_style::primary(theme))
-            .on_press(Message::Save)
-            .padding(spacing::SM),
+            .padding([spacing::SPACE_10, spacing::SPACE_12]),
     ]
-    .spacing(spacing::SPACE_12)
-    .padding(spacing::SPACE_20);
+    .spacing(spacing::SPACE_8);
+    let current = Appearance {
+        accent: appearance::accent(),
+        density: appearance::density(),
+        layout: appearance::layout(),
+    };
+    let accents = ACCENTS.iter().fold(row![].spacing(spacing::SM), |strip, accent| {
+        strip.push(
+            button(text(accent.label()).size(typography::label()))
+                .padding([spacing::SPACE_8, spacing::SPACE_16])
+                .style(button_style::swatch(theme, *accent, *accent == current.accent))
+                .on_press(Message::AppearanceChanged(Appearance {
+                    accent: *accent,
+                    ..current
+                })),
+        )
+    });
+    let densities = DENSITIES.iter().fold(row![].spacing(spacing::SM), |strip, density| {
+        strip.push(
+            button(text(density.label()).size(typography::label()))
+                .padding(spacing::SM)
+                .style(button_style::mode(theme, *density == current.density))
+                .on_press(Message::AppearanceChanged(Appearance {
+                    density: *density,
+                    ..current
+                })),
+        )
+    });
+    let layouts = LAYOUTS.iter().fold(row![].spacing(spacing::SM), |strip, layout| {
+        strip.push(
+            button(text(layout.label()).size(typography::label()))
+                .padding(spacing::SM)
+                .style(button_style::mode(theme, *layout == current.layout))
+                .on_press(Message::AppearanceChanged(Appearance {
+                    layout: *layout,
+                    ..current
+                })),
+        )
+    });
+    let appearance_card = column![
+        labels::field_label(theme, "Theme"),
+        row![light_theme_button, dark_theme_button].spacing(spacing::SM),
+        labels::field_label(theme, "Accent colour"),
+        accents,
+        labels::field_label(theme, "Density"),
+        densities,
+        labels::field_label(theme, "Sidebar layout"),
+        layouts,
+        labels::field_label(theme, "Font Size"),
+        font_size_picker,
+    ]
+    .spacing(spacing::SPACE_8);
 
-    if let Some(message) = &state.message {
-        content = content.push(text(message.clone()).color(theme.positive_front()));
-    }
+    let mut content = column![
+        card_blocks::card(
+            theme,
+            "Company",
+            &format!("Base currency: {}", company.base_currency_code),
+            company_form.into()
+        ),
+        card_blocks::card(theme, "Appearance", "How the app looks on this device.", appearance_card.into()),
+        row![
+            iced::widget::Space::with_width(iced::Length::Fill),
+            button(text("Save Settings").size(typography::label()).font(crate::frontend::components::fonts::MEDIUM))
+                .style(button_style::primary(theme))
+                .on_press(Message::Save)
+                .padding([spacing::SPACE_8, spacing::SPACE_16]),
+        ],
+    ]
+    .spacing(spacing::SPACE_16);
+
     if let Some(error) = &state.error {
         content = content.push(text(error.clone()).color(theme.negative_front()));
     }
 
-    content.into()
+    iced::widget::scrollable(
+        container(content)
+            .padding(iced::Padding {
+                top: 0.0,
+                right: spacing::page_gutter(),
+                bottom: spacing::page_gutter(),
+                left: spacing::page_gutter(),
+            })
+            .width(iced::Length::Fill),
+    )
+    .height(iced::Length::Fill)
+    .into()
 }
 
 #[cfg(test)]
@@ -248,7 +326,7 @@ mod tests {
         update(&mut state, Message::Save, &ctx);
 
         assert!(state.error.is_none());
-        assert_eq!(state.message.as_deref(), Some("Saved."));
+        assert_eq!(state.message.as_deref(), Some("Settings saved"));
         assert_eq!(state.company.as_ref().unwrap().name, "Acme Holdings");
 
         let stored = OrganizationService::new(ctx.db.clone())
@@ -272,5 +350,28 @@ mod tests {
         for scale in font_scale::ALL {
             let _: Element<'_, Message> = view(&state, Theme::Light, scale);
         }
+    }
+
+    #[test]
+    fn the_settings_page_builds_in_both_themes_at_every_font_size() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let state = load(&ctx_with_company());
+            for scale in font_scale::ALL {
+                let _: Element<'_, Message> = view(&state, theme, scale);
+            }
+        }
+    }
+
+    #[test]
+    fn choosing_an_accent_density_or_layout_sends_an_appearance_event() {
+        let ctx = ctx_with_company();
+        let mut state = load(&ctx);
+        let wanted = Appearance {
+            accent: appearance::Accent::Blue,
+            density: appearance::Density::Compact,
+            layout: appearance::Layout::Mini,
+        };
+        let event = update(&mut state, Message::AppearanceChanged(wanted), &ctx);
+        assert_eq!(event, Event::AppearanceChanged(wanted));
     }
 }

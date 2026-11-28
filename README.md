@@ -138,7 +138,7 @@ configs/     paths, environment, preferences
 frontend/    components/ (all styles + widgets), views/ (screens)
 src/         main.rs (application), lib.rs, bin/ (demo and UI-check tools)
 tests/       integration tests + style_consistency guard
-assets/      bundled fonts (Pragati Narrow, Lucide)
+assets/      bundled fonts (Geist, Lucide)
 packaging/   Flatpak, Windows (MSIX) and macOS manifests
 docs/        documentation (below)
 ```
@@ -169,4 +169,4 @@ docs/        documentation (below)
 * No keyboard shortcuts.
 * Windows and macOS builds and the store packages have not been verified.
 
-Licence: not yet chosen (`license = "UNLICENSED"` in `Cargo.toml`; `LICENSE` is a TODO placeholder). Bundled fonts: Pragati Narrow (SIL OFL 1.1), Lucide (ISC) under `assets/fonts/`.
+Licence: not yet chosen (`license = "UNLICENSED"` in `Cargo.toml`; `LICENSE` is a TODO placeholder). Bundled fonts: Geist (SIL OFL 1.1), Lucide (ISC) under `assets/fonts/`.

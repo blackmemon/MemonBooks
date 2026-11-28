@@ -26,7 +26,7 @@ pub fn view<'a, Message: Clone + 'a>(
     };
 
     let bar = row![
-        text(label).size(typography::label()).color(theme.primary()),
+        text(label).size(typography::label()).color(theme.primary_ink()),
         Space::with_width(Length::Fill),
         button(text("Export CSV").size(typography::body()))
             .style(button_style::secondary(theme))

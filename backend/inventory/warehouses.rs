@@ -11,7 +11,18 @@ pub struct Warehouse {
     pub code: String,
     pub address: Option<String>,
     pub is_active: bool,
+    /// `Main`, `Branch`, `Retail` or `Transit`.
+    pub warehouse_type: String,
+    pub manager: Option<String>,
+    pub contact_person: Option<String>,
+    pub phone: Option<String>,
+    pub email: Option<String>,
+    pub city: Option<String>,
+    pub notes: Option<String>,
 }
+
+/// The types the form offers.
+pub const WAREHOUSE_TYPES: [&str; 4] = ["Main", "Branch", "Retail", "Transit"];
 
 impl Warehouse {
     pub fn new(company_id: i64, name: impl Into<String>, code: impl Into<String>) -> Self {
@@ -22,6 +33,13 @@ impl Warehouse {
             code: code.into(),
             address: None,
             is_active: true,
+            warehouse_type: WAREHOUSE_TYPES[0].to_string(),
+            manager: None,
+            contact_person: None,
+            phone: None,
+            email: None,
+            city: None,
+            notes: None,
         }
     }
 }

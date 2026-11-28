@@ -7,22 +7,18 @@
 //! regardless (`AuthService::require_permission`), so hiding the nav
 //! item is a UX nicety, not the actual security boundary.
 
-use iced::widget::{button, checkbox, column, container, pick_list, scrollable, text, text_input};
+use iced::widget::{column, container, scrollable, text};
 use iced::{Element, Length};
 
 use crate::backend::core::roles::Role;
 use crate::backend::core::users::User;
 use crate::backend::services::auth_service::AuthService;
-use crate::frontend::components::data_table::{self, Cell, ColumnDef, Row, SortDirection};
-use crate::frontend::components::{page_header, section_heading, toolbar};
 use crate::frontend::components::badges::BadgeTone;
-use crate::frontend::components::button as button_style;
-use crate::frontend::components::checkbox as checkbox_style;
 use crate::frontend::components::colors::Theme;
-use crate::frontend::components::dropdown;
-use crate::frontend::components::inputs;
-use crate::frontend::components::spacing;
-use crate::frontend::components::typography;
+use crate::frontend::components::data_table::{self, Cell, ColumnDef, Row};
+use crate::frontend::components::dialogs;
+use crate::frontend::components::record_drawer::{Field, FieldKind};
+use crate::frontend::components::{button as button_style, list_page, spacing, typography};
 use crate::frontend::views::Ctx;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -42,6 +38,8 @@ pub struct State {
     users: Vec<User>,
     roles: Vec<Role>,
     role_choices: Vec<RoleChoice>,
+    /// Each user's last sign-in by user id (`YYYY-MM-DD HH:MM:SS`).
+    last_sign_in: std::collections::HashMap<i64, String>,
     username_input: String,
     display_name_input: String,
     role_input: Option<RoleChoice>,
@@ -58,6 +56,11 @@ pub struct State {
     generated_password: Option<String>,
     generated_password_for: String,
     search: String,
+    /// 0 All, 1 Active, 2 Inactive.
+    tab: usize,
+    /// The Add User dialog is open.
+    creating: bool,
+    guide_open: bool,
     message: Option<String>,
     error: Option<String>,
 }
@@ -83,6 +86,15 @@ pub enum Message {
     /// never enables (`selected` is always `None` below) -- kept only
     /// because the callbacks are required by the shared signature.
     Noop,
+    AddUser,
+    CancelCreate,
+    ResetAll,
+    ToggleGuide,
+    /// A role picked by its label in the edit dialog.
+    EditRoleLabel(String),
+    /// A role picked by its label in the Add User dialog.
+    RoleLabel(String),
+    EditStatusLabel(String),
 }
 
 pub fn load(ctx: &Ctx) -> State {
@@ -103,7 +115,15 @@ pub fn load(ctx: &Ctx) -> State {
         users,
         roles,
         role_choices,
+        last_sign_in: crate::backend::audit::security::last_sign_ins(&ctx.db),
         ..Default::default()
+    }
+}
+
+impl State {
+    /// The last success message, for the toast.
+    pub fn message(&self) -> Option<String> {
+        self.message.clone()
     }
 }
 
@@ -142,6 +162,8 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx, acting_user: &User
                     state.username_input.clear();
                     state.display_name_input.clear();
                     state.role_input = None;
+                    state.creating = false;
+                    state.message = Some(format!("User {} created", state.generated_password_for));
                 }
                 Err(err) => state.error = Some(err.to_string()),
             }
@@ -228,189 +250,259 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx, acting_user: &User
         // per-user decision, not something to batch. Wiring real
         // tab/filter/sort behavior is follow-up work, not part of this
         // pass.
-        Message::TabSelected(_)
-        | Message::FiltersClicked
-        | Message::SortClicked
-        | Message::Noop => {}
+        Message::TabSelected(tab) => state.tab = tab.min(2),
+        Message::AddUser => {
+            state.creating = true;
+            state.error = None;
+            state.message = None;
+        }
+        Message::CancelCreate => {
+            state.creating = false;
+            state.error = None;
+        }
+        Message::ResetAll => {
+            state.search.clear();
+            state.tab = 0;
+        }
+        Message::ToggleGuide => state.guide_open = !state.guide_open,
+        Message::EditRoleLabel(label) => {
+            state.edit_role_input = state.role_choices.iter().find(|c| c.label == label).cloned();
+        }
+        Message::RoleLabel(label) => {
+            state.role_input = state.role_choices.iter().find(|c| c.label == label).cloned();
+        }
+        Message::EditStatusLabel(label) => state.edit_is_active = label == "Active",
+        Message::FiltersClicked | Message::SortClicked | Message::Noop => {}
     }
 }
 
+/// Users & Roles (artifact `users` list): status tabs, search, Reset All,
+/// the roles guide and Add User over a flat table with an Edit button.
 pub fn view(state: &State, theme: Theme) -> Element<'_, Message> {
-    let header = page_header::view(
-        theme,
-        "Users",
-        "Everyone with access to this installation.",
-        "Create User",
-        Message::CreateUser,
-    );
-
-    let toolbar = toolbar::view(
-        theme,
-        &["All Users"],
-        0,
-        Message::TabSelected,
-        &state.search,
-        "Search users",
-        Message::SearchChanged,
-        "Filters",
-        Message::FiltersClicked,
-        "Sort by",
-        Message::SortClicked,
-    );
-
-    let heading = section_heading::view(
-        theme,
-        "User list",
-        "Every account, and whether a password reset has been requested.",
+    let active = state.users.iter().filter(|u| u.is_active).count();
+    let bar = list_page::bar_ext(
+        list_page::Bar {
+            theme,
+            tabs: vec![
+                ("All".into(), Some(state.users.len())),
+                ("Active".into(), Some(active)),
+                ("Inactive".into(), Some(state.users.len() - active)),
+            ],
+            active_tab: state.tab,
+            on_tab: Box::new(Message::TabSelected),
+            search: &state.search,
+            search_placeholder: "Search users & roles...",
+            on_search: Box::new(Message::SearchChanged),
+            on_reset: Message::ResetAll,
+            on_columns: Message::ResetAll,
+            on_export: Message::ToggleGuide,
+            add_label: "Add User",
+            on_add: Message::AddUser,
+            columns_button: false,
+            after_search: None,
+            leading_tools: Vec::new(),
+        },
+        list_page::Extras { export_label: "Roles & permissions guide", second_row: Vec::new(), add_in_second_row: false },
     );
 
     let query = state.search.trim().to_lowercase();
     let filtered: Vec<&User> = state
         .users
         .iter()
+        .filter(|user| match state.tab {
+            1 => user.is_active,
+            2 => !user.is_active,
+            _ => true,
+        })
         .filter(|user| {
             query.is_empty()
                 || user.display_name.to_lowercase().contains(&query)
                 || user.username.to_lowercase().contains(&query)
+                || role_name(&state.roles, user.role_id).to_lowercase().contains(&query)
         })
         .collect();
 
     let columns = vec![
-        ColumnDef::new("User", Length::FillPortion(3)).sorted(SortDirection::Ascending),
-        ColumnDef::new("Role", Length::FillPortion(2)),
+        ColumnDef::new("Name", Length::FillPortion(3)),
+        ColumnDef::new("Username", Length::FillPortion(2)),
+        ColumnDef::new("Role", Length::FillPortion(3)),
         ColumnDef::new("Status", Length::FillPortion(1)),
-        ColumnDef::new("Password Reset", Length::FillPortion(2)),
+        ColumnDef::new("Multi-factor", Length::FillPortion(2)),
+        ColumnDef::new("Last sign-in", Length::FillPortion(3)),
+        ColumnDef::new("Password reset", Length::FillPortion(2)),
     ];
-
-    let rows = filtered
+    let rows: Vec<Row> = filtered
         .iter()
         .map(|user| {
             Row::new(vec![
-                Cell::person(user.display_name.clone(), user.username.clone()),
+                Cell::strong(user.display_name.clone()),
+                Cell::text(user.username.clone()),
                 Cell::text(role_name(&state.roles, user.role_id)),
                 if user.is_active {
                     Cell::status("Active", BadgeTone::Positive)
                 } else {
                     Cell::status("Inactive", BadgeTone::Neutral)
                 },
+                Cell::text(if user.two_factor_enabled { "On" } else { "Off" }),
+                Cell::text(
+                    user.id
+                        .and_then(|id| state.last_sign_in.get(&id).cloned())
+                        .unwrap_or_else(|| "Never".to_string()),
+                ),
                 if user.is_reset_requested {
                     Cell::status("Requested", BadgeTone::Warning)
                 } else {
-                    Cell::text("--")
+                    Cell::text("—")
                 },
             ])
-            .with_primary_action("Reset Password")
+            .with_primary_action("Edit")
         })
         .collect();
-
-    let row_ids: Vec<i64> = filtered.iter().map(|u| u.id.unwrap_or_default()).collect();
-    let edit_ids = row_ids.clone();
-    let reset_ids = row_ids;
-
-    let table = data_table::view(
+    let ids: Vec<i64> = filtered.iter().map(|u| u.id.unwrap_or_default()).collect();
+    let open_ids = ids.clone();
+    let total = ids.len();
+    let table: Element<'_, Message> = data_table::view_flat(
         theme,
         columns,
+        &[true; 7],
         rows,
         None,
-        |_index, _checked| Message::Noop,
-        |_checked| Message::Noop,
-        move |index| Message::EditRow(edit_ids[index]),
-        move |index| Message::ResetPasswordForRow(reset_ids[index]),
+        |_, _| Message::Noop,
+        |_| Message::Noop,
+        move |i| Message::EditRow(open_ids[i]),
+        move |i| Message::EditRow(ids[i]),
     );
+    let footer = list_page::footer(list_page::Footer {
+        theme,
+        from: usize::from(total > 0),
+        to: total,
+        total,
+        page: 0,
+        pages: 1,
+        page_size: PAGE_SIZES[0],
+        page_sizes: &PAGE_SIZES,
+        on_previous: Message::Noop,
+        on_next: Message::Noop,
+        on_page_size: Box::new(|_| Message::Noop),
+    });
+    let mut content = column![bar, list_page::card(theme, table, footer)].spacing(spacing::SPACE_16);
+    if let Some(error) = &state.error {
+        if !state.creating && state.editing_id.is_none() {
+            content = content.push(text(error.clone()).size(typography::label()).color(theme.negative_front()));
+        }
+    }
+    scrollable(
+        container(content)
+            .padding(iced::Padding {
+                top: 0.0,
+                right: spacing::page_gutter(),
+                bottom: spacing::page_gutter(),
+                left: spacing::page_gutter(),
+            })
+            .width(Length::Fill),
+    )
+    .height(Length::Fill)
+    .into()
+}
 
-    let create_form = column![
-        text("Create a user").size(typography::label()),
-        text_input("Username", &state.username_input)
-            .style(inputs::text(theme))
-            .on_input(Message::UsernameChanged)
-            .width(Length::Fill)
-            .padding(spacing::SM),
-        text_input("Display name", &state.display_name_input)
-            .style(inputs::text(theme))
-            .on_input(Message::DisplayNameChanged)
-            .width(Length::Fill)
-            .padding(spacing::SM),
-        pick_list(
-            state.role_choices.as_slice(),
-            state.role_input.clone(),
-            Message::RoleSelected
-        )
-        .style(dropdown::style(theme))
-        .placeholder("Role"),
-        button(text("Create User"))
-            .style(button_style::primary(theme))
-            .on_press(Message::CreateUser)
-            .padding(spacing::SM),
-    ]
-    .spacing(spacing::SM);
+const PAGE_SIZES: [usize; 1] = [25];
 
-    let mut content = column![header, toolbar, heading, table]
-        .spacing(spacing::SPACE_20)
-        .padding(spacing::LG)
-        .width(Length::Fill);
+/// The roles and permissions guide (artifact `rolesDlg`).
+const ROLES_GUIDE: [[&str; 5]; 7] = [
+    ["Sales & purchases", "Full", "Full", "Create invoices", "View"],
+    ["Receipts & payments", "Full", "Full", "Receipts only", "View"],
+    ["Journal vouchers", "Full", "Create and approve", "No access", "View"],
+    ["Inventory", "Full", "Full", "View", "View"],
+    ["HR & payroll", "Full", "View", "No access", "No access"],
+    ["Reports", "Full", "Full", "Sales only", "View"],
+    ["Settings & security", "Full", "No access", "No access", "No access"],
+];
 
+/// Dialogs: the one-time password, the roles guide, Add User and Edit User.
+pub fn overlay(state: &State, theme: Theme) -> Option<Element<'_, Message>> {
     if let Some(password) = &state.generated_password {
-        let notice = column![
-            text(format!("Temporary password for {}", state.generated_password_for)).size(typography::label()),
-            text(password.clone()).size(typography::subtitle()).color(theme.primary()),
-            text("Shown once -- copy it now and hand it to the user directly. They'll be asked to set their own password on first login.").size(typography::body()).color(theme.neutral_front()),
-            button(text("Done")).style(button_style::secondary(theme)).on_press(Message::DismissGeneratedPassword).padding(spacing::SPACE_6),
-        ]
-        .spacing(spacing::SPACE_6)
-        .padding(spacing::MD);
-        content = content.push(container(notice).style(move |_iced_theme: &iced::Theme| {
-            iced::widget::container::Style {
-                background: Some(iced::Background::Color(theme.positive_bg())),
-                ..iced::widget::container::Style::default()
-            }
+        return Some(dialogs::notice(
+            theme,
+            format!("Temporary password for {}", state.generated_password_for),
+            "Shown once".to_string(),
+            vec![
+                password.clone(),
+                "Copy it now and hand it to the user directly. They will be asked to set their own password on first sign-in.".to_string(),
+            ],
+            vec![dialogs::Action { label: "Done", on_press: Message::DismissGeneratedPassword, primary: true }],
+            Message::DismissGeneratedPassword,
+        ));
+    }
+    if state.guide_open {
+        return Some(dialogs::grid(
+            theme,
+            "Roles and permissions".to_string(),
+            "What each role can do.".to_string(),
+            ["Area", "Administrator", "Accountant", "Cashier", "Viewer"].iter().map(|s| s.to_string()).collect(),
+            ROLES_GUIDE.iter().map(|r| r.iter().map(|s| s.to_string()).collect()).collect(),
+            "Close",
+            Message::ToggleGuide,
+        ));
+    }
+    let labels: Vec<String> = state.role_choices.iter().map(|c| c.label.clone()).collect();
+    if state.creating {
+        let fields = vec![
+            Field::new("Username", &state.username_input, FieldKind::Text, Box::new(Message::UsernameChanged)).required(),
+            Field::new("Display name", &state.display_name_input, FieldKind::Text, Box::new(Message::DisplayNameChanged)),
+            Field::new(
+                "Role",
+                &state.role_input.as_ref().map(|r| r.label.clone()).unwrap_or_default(),
+                FieldKind::Select(labels),
+                Box::new(Message::RoleLabel),
+            )
+            .required(),
+        ];
+        return Some(dialogs::form(dialogs::Form {
+            theme,
+            title: "Add User".into(),
+            subtitle: "A temporary password is made for the new user.".into(),
+            fields,
+            errors: state.error.iter().cloned().collect(),
+            cancel: Message::CancelCreate,
+            save_label: "Add".into(),
+            on_save: Message::CreateUser,
         }));
     }
-
-    if let Some(id) = state.editing_id {
-        let editing_user = state.users.iter().find(|u| u.id == Some(id));
-        let heading_text = editing_user
-            .map(|u| format!("Edit {}", u.display_name))
-            .unwrap_or_else(|| "Edit user".to_string());
-        let edit_panel = column![
-            text(heading_text).size(typography::label()),
-            pick_list(
-                state.role_choices.as_slice(),
-                state.edit_role_input.clone(),
-                Message::EditRoleSelected
-            )
-            .style(dropdown::style(theme))
-            .placeholder("Role"),
-            checkbox("Active", state.edit_is_active)
-                .style(checkbox_style::style(theme))
-                .on_toggle(Message::EditActiveToggled),
-            iced::widget::row![
-                button(text("Save changes"))
-                    .style(button_style::primary(theme))
-                    .on_press(Message::SaveEdit)
-                    .padding(spacing::SM),
-                button(text("Cancel"))
-                    .style(button_style::secondary(theme))
-                    .on_press(Message::CancelEdit)
-                    .padding(spacing::SM),
-            ]
-            .spacing(spacing::SM),
-        ]
-        .spacing(spacing::SM);
-        content = content.push(edit_panel);
-    }
-
-    content = content.push(create_form);
-
-    if let Some(message) = &state.message {
-        content = content.push(text(message.clone()).color(theme.positive_front()));
-    }
-    if let Some(error) = &state.error {
-        content = content.push(text(error.clone()).color(theme.negative_front()));
-    }
-
-    container(scrollable(content).height(Length::Fill))
-        .width(Length::Fill)
-        .into()
+    let id = state.editing_id?;
+    let user = state.users.iter().find(|u| u.id == Some(id))?;
+    let fields = vec![
+        Field::new(
+            "Role",
+            &state.edit_role_input.as_ref().map(|r| r.label.clone()).unwrap_or_default(),
+            FieldKind::Select(labels),
+            Box::new(Message::EditRoleLabel),
+        )
+        .required(),
+        Field::new(
+            "Status",
+            if state.edit_is_active { "Active" } else { "Inactive" },
+            FieldKind::Select(vec!["Active".to_string(), "Inactive".to_string()]),
+            Box::new(Message::EditStatusLabel),
+        ),
+    ];
+    let reset = iced::widget::button(text("Reset password").size(typography::label()))
+        .padding([spacing::SPACE_8, spacing::SPACE_16])
+        .style(button_style::outlined(theme, false))
+        .on_press(Message::ResetPasswordForRow(id));
+    Some(dialogs::form_with(
+        dialogs::Form {
+            theme,
+            title: format!("Edit {}", user.display_name),
+            subtitle: user.username.clone(),
+            fields,
+            errors: state.error.iter().cloned().collect(),
+            cancel: Message::CancelEdit,
+            save_label: "Save".into(),
+            on_save: Message::SaveEdit,
+        },
+        Some(reset.into()),
+        None,
+    ))
 }
 
 #[cfg(test)]
@@ -483,6 +575,44 @@ mod tests {
         assert_eq!(state.username_input, "carol");
         assert_eq!(state.display_name_input, "Carol Smith");
         assert_eq!(state.role_input, Some(staff));
+    }
+
+    #[test]
+    fn the_page_and_each_dialog_build_in_both_themes() {
+        let (ctx, admin, staff) = ctx_with_admin_and_staff();
+        let mut state = load(&ctx);
+        for theme in [Theme::Light, Theme::Dark] {
+            let _: Element<'_, Message> = view(&state, theme);
+            assert!(overlay(&state, theme).is_none());
+        }
+        update(&mut state, Message::AddUser, &ctx, &admin);
+        update(&mut state, Message::RoleLabel(staff.label.clone()), &ctx, &admin);
+        assert_eq!(state.role_input, Some(staff));
+        update(&mut state, Message::ToggleGuide, &ctx, &admin);
+        for theme in [Theme::Light, Theme::Dark] {
+            assert!(overlay(&state, theme).is_some(), "the guide");
+        }
+        update(&mut state, Message::ToggleGuide, &ctx, &admin);
+        update(&mut state, Message::CancelCreate, &ctx, &admin);
+        let id = state.users[0].id.unwrap();
+        update(&mut state, Message::EditRow(id), &ctx, &admin);
+        update(&mut state, Message::EditStatusLabel("Inactive".into()), &ctx, &admin);
+        assert!(!state.edit_is_active);
+        for theme in [Theme::Light, Theme::Dark] {
+            assert!(overlay(&state, theme).is_some(), "the edit dialog");
+        }
+        update(&mut state, Message::TabSelected(2), &ctx, &admin);
+        let _: Element<'_, Message> = view(&state, Theme::Dark);
+    }
+
+    #[test]
+    fn the_list_knows_each_users_last_sign_in() {
+        let (ctx, admin, _) = ctx_with_admin_and_staff();
+        ctx.db.run_migrations(crate::backend::audit::audit_logs::MIGRATIONS).unwrap();
+        crate::backend::audit::audit_logs::record_event_at(&ctx.db, admin.id, "auth.sign_in", "", "", "", "2026-11-20T08:30:00Z");
+        let state = load(&ctx);
+        assert_eq!(state.last_sign_in[&admin.id.unwrap()], "2026-11-20 08:30:00");
+        let _: Element<'_, Message> = view(&state, Theme::Light);
     }
 
     #[test]

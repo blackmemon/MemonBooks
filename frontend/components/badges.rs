@@ -1,6 +1,8 @@
-//! Status pill tones (Section 6): maps a meaning to the existing White
-//! Theme background/front color pair. No new colors -- this only picks
-//! which existing pair applies, plus the one new neutral pair.
+//! Badges and tones from the artifact design. A status pill (`.bd`) is a
+//! solid fill with its `--on-*` label, 22 px high, radius `--r-6`, 12 px
+//! medium text. [`tone_colors`] is the soft variant used by icon boxes,
+//! timeline dots and plain coloured text: the tone at 18 % over the
+//! surface with the tone itself as ink (`.tone0 .. .tone5`).
 
 use iced::widget::text::IntoFragment;
 use iced::widget::{container, row, text, Space};
@@ -9,7 +11,7 @@ use iced::{Background, Border, Color, Element, Length, Theme as IcedTheme};
 use crate::frontend::components::colors::Theme;
 use crate::frontend::components::{fonts, icons, spacing, states, typography};
 
-/// Small tinted status pill: bold caption text on the tone's background.
+/// `.bd`: a solid status pill -- the tone's fill, its `--on-*` label.
 pub fn status_pill<'a, M: 'a>(
     theme: Theme,
     label: impl IntoFragment<'a>,
@@ -18,10 +20,28 @@ pub fn status_pill<'a, M: 'a>(
     container(
         text(label)
             .size(typography::caption())
-            .font(fonts::BOLD)
-            .color(tone_colors(theme, tone).1),
+            .font(fonts::MEDIUM)
+            .color(solid_colors(theme, tone).1),
     )
-    .padding([spacing::SPACE_2, spacing::SPACE_10])
+    .padding([spacing::SPACE_4, spacing::SPACE_8])
+    .style(pill(theme, tone))
+    .into()
+}
+
+/// `.bd.sm`: the small pill of a table cell -- 20 px high, 11 px text,
+/// 6 px side padding.
+pub fn status_pill_sm<'a, M: 'a>(
+    theme: Theme,
+    label: impl IntoFragment<'a>,
+    tone: BadgeTone,
+) -> Element<'a, M> {
+    container(
+        text(label)
+            .size(typography::filter_count())
+            .font(fonts::MEDIUM)
+            .color(solid_colors(theme, tone).1),
+    )
+    .padding([spacing::SPACE_3, spacing::SPACE_6])
     .style(pill(theme, tone))
     .into()
 }
@@ -34,39 +54,74 @@ pub enum BadgeTone {
     Neutral,
 }
 
-/// Returns `(background, foreground)` for the given tone under the
-/// active theme.
-pub fn tone_colors(theme: Theme, tone: BadgeTone) -> (Color, Color) {
+/// `(background, foreground)` for a solid pill: `.bd.ok / .bad / .warn /
+/// .mut` -- the fill and its `--on-*` label.
+pub fn solid_colors(theme: Theme, tone: BadgeTone) -> (Color, Color) {
     match tone {
-        BadgeTone::Positive => (theme.positive_bg(), theme.positive_front()),
-        BadgeTone::Negative => (theme.negative_bg(), theme.negative_front()),
-        BadgeTone::Warning => (theme.warning_bg(), theme.warning_front()),
-        BadgeTone::Neutral => (theme.neutral_bg(), theme.neutral_front()),
+        BadgeTone::Positive => (theme.positive_bg(), theme.positive_on()),
+        BadgeTone::Negative => (theme.negative_bg(), theme.negative_on()),
+        BadgeTone::Warning => (theme.warning_bg(), theme.warning_on()),
+        BadgeTone::Neutral => (theme.neutral_bg(), theme.neutral_font()),
     }
 }
 
-/// Pill for a count next to a tab label: primary tint when `active`,
-/// neutral otherwise.
+/// `(background, ink)` for the soft variant: the tone at 18 % as the
+/// background, the tone itself as the ink (`.tone1`..`.tone5`).
+pub fn tone_colors(theme: Theme, tone: BadgeTone) -> (Color, Color) {
+    let ink = match tone {
+        BadgeTone::Positive => theme.positive_front(),
+        BadgeTone::Negative => theme.negative_front(),
+        BadgeTone::Warning => theme.warning_front(),
+        BadgeTone::Neutral => theme.neutral_front(),
+    };
+    let background = match tone {
+        BadgeTone::Neutral => theme.neutral_bg(),
+        _ => Color { a: SOFT_TONE_ALPHA, ..ink },
+    };
+    (background, ink)
+}
+
+/// Opacity of a tone's soft background (`color-mix(.. 18%, transparent)`).
+const SOFT_TONE_ALPHA: f32 = 0.18;
+
+/// `.nb`: a count next to a tab label -- `--pri` at 18 % when `active`,
+/// `--mut` otherwise.
 pub fn count(theme: Theme, active: bool) -> impl Fn(&IcedTheme) -> container::Style {
     move |_iced_theme: &IcedTheme| container::Style {
         background: Some(Background::Color(if active {
-            theme.primary_tint(states::SELECTED_ALPHA)
+            theme.primary_tint(SOFT_TONE_ALPHA)
         } else {
             theme.neutral_bg()
         })),
         border: Border {
-            radius: states::RADIUS_PILL.into(),
+            radius: states::RADIUS_BADGE.into(),
             ..Border::default()
         },
         ..container::Style::default()
     }
 }
 
-/// Plain tinted status pill (no dot): the tone's background, fully
-/// rounded. Pair the text with `tone_colors(..).1`.
+/// `.bd`: the solid pill, radius `--r-6`; the neutral tone also has a
+/// `--bd` border. Pair the text with `solid_colors(..).1`.
 pub fn pill(theme: Theme, tone: BadgeTone) -> impl Fn(&IcedTheme) -> container::Style {
     move |_iced_theme: &IcedTheme| container::Style {
-        background: Some(Background::Color(tone_colors(theme, tone).0)),
+        background: Some(Background::Color(solid_colors(theme, tone).0)),
+        border: Border {
+            color: theme.neutral_border(),
+            width: if tone == BadgeTone::Neutral { 1.0 } else { 0.0 },
+            radius: states::RADIUS_SM.into(),
+        },
+        ..container::Style::default()
+    }
+}
+
+/// `.avt`: round initials avatar, `--pri` at 18 % with `--pri-ink`
+/// initials. Size it with `spacing::AVATAR_SIZE`.
+pub fn avatar(theme: Theme) -> impl Fn(&IcedTheme) -> container::Style {
+    move |_iced_theme: &IcedTheme| container::Style {
+        background: Some(Background::Color(
+            theme.primary_tint(SOFT_TONE_ALPHA),
+        )),
         border: Border {
             radius: states::RADIUS_PILL.into(),
             ..Border::default()
@@ -75,13 +130,11 @@ pub fn pill(theme: Theme, tone: BadgeTone) -> impl Fn(&IcedTheme) -> container::
     }
 }
 
-/// Round initials avatar: a primary tint disc. Size it with
-/// `spacing::AVATAR_SIZE` and color the initials `theme.primary()`.
-pub fn avatar(theme: Theme) -> impl Fn(&IcedTheme) -> container::Style {
+/// `.dwav` / `.pvav`: a round avatar filled with `--pri`, its initials in
+/// `--prf` (draw them with `Theme::accent_front`).
+pub fn solid_avatar(theme: Theme) -> impl Fn(&IcedTheme) -> container::Style {
     move |_iced_theme: &IcedTheme| container::Style {
-        background: Some(Background::Color(
-            theme.primary_tint(states::SELECTED_ALPHA),
-        )),
+        background: Some(Background::Color(theme.primary())),
         border: Border {
             radius: states::RADIUS_PILL.into(),
             ..Border::default()
@@ -109,9 +162,9 @@ pub fn initials(name: &str) -> String {
 pub fn initials_avatar<'a, M: 'a>(theme: Theme, name: &str, size: f32) -> Element<'a, M> {
     container(
         text(initials(name))
-            .size(typography::subtitle())
-            .font(fonts::BOLD)
-            .color(theme.primary()),
+            .size(typography::small())
+            .font(fonts::SEMIBOLD)
+            .color(theme.primary_ink()),
     )
     .center_x(Length::Fixed(size))
     .center_y(Length::Fixed(size))
@@ -266,5 +319,33 @@ mod tests {
                 let _: Element<'_, ()> = icon_box(theme, icons::LANDMARK, tone);
             }
         }
+    }
+
+    #[test]
+    fn a_status_pill_is_a_solid_fill_with_its_on_colour_label() {
+        for theme in [Theme::Light, Theme::Dark] {
+            assert_eq!(
+                solid_colors(theme, BadgeTone::Positive),
+                (theme.positive_bg(), theme.positive_on())
+            );
+            assert_eq!(
+                solid_colors(theme, BadgeTone::Negative),
+                (theme.negative_bg(), theme.negative_on())
+            );
+            assert_eq!(
+                solid_colors(theme, BadgeTone::Warning),
+                (theme.warning_bg(), theme.warning_on())
+            );
+            let style = pill(theme, BadgeTone::Positive)(&IcedTheme::Light);
+            assert_eq!(style.border.radius.top_left, states::RADIUS_SM);
+            let _: Element<'_, ()> = status_pill(theme, "Posted", BadgeTone::Positive);
+        }
+    }
+
+    #[test]
+    fn soft_tones_use_the_status_colour_at_18_percent() {
+        let (background, ink) = tone_colors(Theme::Dark, BadgeTone::Positive);
+        assert_eq!(ink, Theme::Dark.positive_front());
+        assert_eq!(background.a, 0.18);
     }
 }

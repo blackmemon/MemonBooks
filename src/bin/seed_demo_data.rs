@@ -81,6 +81,10 @@ const CUSTOMER_COUNT: usize = 100;
 const VENDOR_COUNT: usize = 100;
 const PRODUCT_COUNT: usize = 100;
 const WAREHOUSE_COUNT: usize = 100;
+/// `MB_SEED_SMALL=N` limits warehouses and bank accounts to N, so a screenshot shows a page like the design's.
+fn small_cap(count: usize) -> usize {
+    std::env::var("MB_SEED_SMALL").ok().and_then(|v| v.parse().ok()).map_or(count, |n: usize| n.min(count))
+}
 const EMPLOYEE_COUNT: usize = 15;
 const BANK_ACCOUNT_COUNT: usize = 100;
 const TERMINAL_COUNT: usize = 3;
@@ -549,11 +553,14 @@ fn run() -> AppResult<()> {
     let vendor_ids = create_vendors(&services.party, &mut rng, company_id)?;
     println!("Vendors: {}", vendor_ids.len());
 
-    let product_ids = create_products(&services.inventory, &mut rng, company_id)?;
+    seed_lists(&db, company_id)?;
+    let product_ids = create_products(&services.inventory, &mut rng, &db, company_id)?;
     println!("Products: {}", product_ids.len());
 
     let warehouse_ids = create_warehouses(&services.inventory, &mut rng, company_id)?;
     println!("Warehouses: {}", warehouse_ids.len());
+
+    seed_stock(&db, &mut rng, company_id, &warehouse_ids, &product_ids)?;
 
     let employee_ids = create_employees_with_salaries(
         &services.organization,
@@ -599,6 +606,7 @@ fn run() -> AppResult<()> {
     println!("Purchase bills: {bills_posted} (created and posted)");
 
     let pos_sales_posted = create_pos_sales(
+        &db,
         &services.sales,
         &mut rng,
         company_id,
@@ -621,6 +629,10 @@ fn run() -> AppResult<()> {
     )?;
     println!("Journal entries: {journal_entries_posted}");
 
+    seed_setup_lists(&db, company_id);
+    seed_workflow_documents(&db, company_id);
+    seed_company_tree_and_security(&db, &services.organization, company_id)?;
+
     let claims_created = create_expense_claims(
         &services.expense,
         &mut rng,
@@ -642,6 +654,133 @@ fn run() -> AppResult<()> {
     println!("Payroll runs: {payroll_runs_posted}");
 
     println!("\nDone. Log in with the bootstrap admin account and switch to \"{DEMO_COMPANY_NAME}\" via the Companies screen to browse the demo data.");
+    Ok(())
+}
+
+/// Sub-companies (one nested two levels down) for the company tree, and the
+/// Settings pages' data: a few users with sign-ins, failed sign-ins, change
+/// and access events, an access review and disclosures.
+fn seed_company_tree_and_security(
+    db: &memonbooks::database::database::Database,
+    organization: &OrganizationService,
+    company_id: i64,
+) -> AppResult<()> {
+    use memonbooks::backend::audit::{audit_logs::record_event_at, security};
+    use memonbooks::backend::organization::company_profiles::{CompanyProfile, CompanyProfileRepository};
+
+    let profiles = CompanyProfileRepository::new(db.clone());
+    let mut main = CompanyProfile::new(company_id);
+    main.code = "CMP-01".into();
+    main.ntn = "1234567-8".into();
+    main.city = "Karachi".into();
+    main.phone = "+92 21 3456 7890".into();
+    main.email = "accounts@acme.example".into();
+    main.address = "12 Export Road, SITE Area, Karachi".into();
+    profiles.save(&main)?;
+    let mut parent = company_id;
+    for (name, code, city, under_first, status) in [
+        ("DEMO- Acme Wholesale Co - Lahore Distribution", "CMP-02", "Lahore", true, "Active"),
+        ("DEMO- Acme Wholesale Co - Lahore Cold Storage", "CMP-03", "Lahore", false, "Active"),
+        ("DEMO- Acme Wholesale Co - Karachi Retail", "CMP-04", "Karachi", true, "Inactive"),
+    ] {
+        let child = organization.create_company(name, "USD")?;
+        let id = child.id.expect("just-created company must have an id");
+        let mut profile = CompanyProfile::new(id);
+        profile.code = code.into();
+        profile.city = city.into();
+        profile.status = status.into();
+        profile.parent_id = Some(if under_first { company_id } else { parent });
+        profiles.save(&profile)?;
+        if under_first && code == "CMP-02" {
+            parent = id;
+        }
+    }
+    println!("Companies: 3 sub-companies (one nested two levels down)");
+
+    // Document templates for the Print & PDF designer.
+    {
+        use memonbooks::backend::master_lists::{ListKind, MasterListRepository, MasterRecord};
+        let repo = MasterListRepository::new(db.clone());
+        for (name, values) in [
+            ("Standard invoice", ["Invoice", "Acme Wholesale Co, Karachi", "Thank you for your business", "Yes", "Yes", "Draft", "A4", "Portrait"]),
+            ("Quotation", ["Quotation", "Acme Wholesale Co, Karachi", "Valid for 14 days", "Yes", "No", "None", "A4", "Portrait"]),
+            ("Thermal receipt", ["Receipt", "Acme Wholesale Co", "Come again", "No", "Yes", "None", "Thermal 80mm", "Portrait"]),
+        ] {
+            let mut record = MasterRecord::new(company_id, ListKind::PrintTemplates);
+            record.name = name.to_string();
+            record.values = values.map(String::from).to_vec();
+            repo.save(&record)?;
+        }
+    }
+
+    // Users: the bootstrap admin plus a few demo users.
+    let users = UserRepository::new(db.clone());
+    let role = |name: &str| -> AppResult<i64> {
+        let full = format!("DEMO- {name}");
+        match users.list_roles()?.into_iter().find(|r| r.name == full) {
+            Some(r) => Ok(r.id.unwrap()),
+            None => Ok(users.create_role(&Role::new(full))?.id.unwrap()),
+        }
+    };
+    let admin = match users.list_users()?.into_iter().find(|u| !u.display_name.starts_with("DEMO-")).and_then(|u| u.id) {
+        Some(id) => Some(id),
+        None => {
+            let mut admin_role = Role::new("DEMO- Administrator");
+            admin_role.permissions.push("users.manage".into());
+            let admin_role = users.create_role(&admin_role)?;
+            let user = User::new("sami", "DEMO- Muhammad Sami", hash_password("Demo-Admin-Password-1")?, admin_role.id.unwrap());
+            users.create_user(&user)?.id
+        }
+    };
+    let mut ids = Vec::new();
+    for (username, name, role_name, mfa) in [
+        ("ayesha", "Ayesha Siddiqui", "Accountant", true),
+        ("farhan", "Farhan Ali", "Cashier", false),
+        ("zainab", "Zainab Noor", "Viewer", false),
+        ("omar", "Omar Sheikh", "Accountant", true),
+    ] {
+        let mut user = User::new(username, format!("DEMO- {name}"), hash_password("Demo-User-Password-1")?, role(role_name)?);
+        user.two_factor_enabled = mfa;
+        user.two_factor_secret = mfa.then(|| "JBSWY3DPEHPK3PXP".to_string());
+        ids.push(users.create_user(&user)?.id);
+    }
+    let day = |back: i64, time: &str| format!("{}T{time}Z", (Utc::now().date_naive() - chrono::Duration::days(back)).format("%Y-%m-%d"));
+    let (ayesha, farhan, zainab, omar) = (ids[0], ids[1], ids[2], ids[3]);
+    type Event<'a> = (Option<i64>, &'a str, &'a str, &'a str, &'a str, i64, &'a str);
+    let events: [Event; 13] = [
+        (admin, "auth.sign_in", "", "", "", 1, "08:10:00"),
+        (ayesha, "auth.sign_in", "", "", "", 2, "09:31:00"),
+        (omar, "auth.sign_in", "", "", "", 3, "10:02:00"),
+        (zainab, "auth.sign_in", "", "", "", 6, "14:20:00"),
+        (farhan, "auth.sign_in_failed", "", "farhan", "This device", 4, "09:13:00"),
+        (None, "auth.sign_in_failed", "", "accounts@acme", "This device", 5, "22:41:00"),
+        (ayesha, "record.viewed", "Sale Invoice", "SI-4003", "", 2, "09:40:00"),
+        (omar, "record.viewed", "Customer", "Al-Noor Textiles", "", 3, "10:15:00"),
+        (zainab, "record.viewed", "Vendor", "Karim Traders", "", 6, "14:30:00"),
+        (ayesha, "report.run", "Report", "Trial Balance", "", 2, "11:05:00"),
+        (omar, "export", "Report", "Customers CSV", "", 3, "11:20:00"),
+        (zainab, "access.denied", "Settings", "Security", "No access", 6, "14:45:00"),
+        (admin, "auth.password_reset", "", "Farhan Ali", "", 4, "09:50:00"),
+    ];
+    for (user, action, entity, id, detail, back, time) in events {
+        record_event_at(db, user, action, entity, id, detail, &day(back, time));
+    }
+    for (user, what, entity, id, detail, back, time) in [
+        (ayesha, "document_saved", "Sale Invoice", "SI-4003", "Posted", 2, "09:44:00"),
+        (omar, "list_saved", "Customer", "Al-Noor Textiles", "Credit limit changed", 3, "10:30:00"),
+        (admin, "setting_changed", "Setting", "lock_after", "5", 5, "12:00:00"),
+        (ayesha, "document_unposted", "Journal Voucher", "JV-1004", "Back to Draft; ledger entry reversed", 1, "16:12:00"),
+    ] {
+        record_event_at(db, user, &format!("change.{what}"), entity, id, detail, &day(back, time));
+    }
+    security::mark_reviewed(db, &ids.iter().take(2).flatten().copied().collect::<Vec<_>>(), &(Utc::now().date_naive() - chrono::Duration::days(20)).to_string())?;
+    for (back, who, record, why) in [
+        (12, "External auditor", "Trial Balance report", "Annual audit"),
+        (30, "Tax consultant", "Sale Invoice SI-4003", "Sales tax filing"),
+    ] {
+        security::add_disclosure(db, company_id, &(Utc::now().date_naive() - chrono::Duration::days(back)).to_string(), who, record, why)?;
+    }
+    println!("Settings: {} demo users, sign-in, change and access events, 2 disclosures", ids.len());
     Ok(())
 }
 
@@ -880,11 +1019,75 @@ fn create_vendors(
     Ok(ids)
 }
 
+const DEMO_UNITS: [(&str, &str); 5] =
+    [("Pcs", "Single pieces"), ("Set", "A set of pieces"), ("Box", "Boxed goods"), ("Kg", "Kilograms"), ("Meter", "Cloth by length")];
+const DEMO_CATEGORIES: [(&str, &str); 4] =
+    [("Bedsheets", "Bed linen"), ("Towels", "Bath and hand towels"), ("Curtains", "Curtains and drapes"), ("Fabric", "Cloth by the meter")];
+const DEMO_STORES: [(&str, &str, &str, &str); 3] = [
+    ("Clifton Outlet", "Clifton, Karachi", "Bilal Ahmed", "0300-1111111"),
+    ("Dolmen Mall Store", "Dolmen Mall, Karachi", "Sana Iqbal", "0300-2222222"),
+    ("Lahore Gulberg Shop", "Gulberg III, Lahore", "Hamza Ali", "0300-3333333"),
+];
+
+/// A few rows for each Business Setup tab (failures are reported and skipped).
+fn seed_setup_lists(db: &memonbooks::database::database::Database, company_id: i64) {
+    use memonbooks::backend::setup_lists::{SetupList, SetupLists};
+    let lists = SetupLists::new(db.clone(), company_id);
+    let today = Utc::now().date_naive();
+    let d = |back: u64| (today - chrono::Days::new(back)).to_string();
+    let (d120, d75, d30) = (d(120), d(75), d(30));
+    let rows: [(SetupList, Vec<Vec<&str>>); 7] = [
+        (SetupList::TaxCodes, vec![vec!["GST-17", "General Sales Tax 17%", "17", "Both", "Output Tax"], vec!["WHT-4", "Withholding 4%", "4", "Purchase", "Input Tax"], vec!["EXM", "Exempt supplies", "0", "Sales", "Output Tax"]]),
+        (SetupList::AssetCategories, vec![vec!["Machinery", "Straight line", "10"], vec!["Vehicles", "Reducing balance", "20"], vec!["Furniture", "Straight line", "15"]]),
+        (SetupList::FixedAssets, vec![vec!["Cutting Machine", "Machinery", d120.as_str(), "350000"], vec!["Delivery Van", "Vehicles", d75.as_str(), "250000"], vec!["Office Furniture", "Furniture", d30.as_str(), "120000"]]),
+        (SetupList::PaymentTerms, vec![vec!["Due on receipt", "0"], vec!["Net 15", "15"], vec!["Net 30", "30"], vec!["Net 60", "60"]]),
+        (SetupList::Departments, vec![vec!["SAL", "Sales"], vec!["WH", "Warehouse"], vec!["ACC", "Accounts"]]),
+        (SetupList::CostCenters, vec![vec!["CC-1", "Retail Floor", "Sales"], vec!["CC-2", "Main Godown", "Warehouse"]]),
+        (SetupList::Currencies, vec![vec!["USD", "US Dollar", "$", "280"], vec!["EUR", "Euro", "EUR", "305"], vec!["AED", "UAE Dirham", "AED", "76.2"]]),
+    ];
+    let mut made = 0;
+    for (list, records) in rows {
+        for values in records {
+            let values: Vec<String> = values.iter().map(|v| v.to_string()).collect();
+            match lists.save(list, None, &values, true, today) {
+                Ok(_) => made += 1,
+                Err(err) => eprintln!("setup seed: {}: {err:?}", list.title()),
+            }
+        }
+    }
+    println!("Business Setup rows: {made}");
+}
+
+/// Units of Measure, Item Categories and Stores for the Inventory screens.
+fn seed_lists(db: &memonbooks::database::database::Database, company_id: i64) -> AppResult<()> {
+    use memonbooks::backend::master_lists::{ListKind, MasterListRepository, MasterRecord};
+    let repo = MasterListRepository::new(db.clone());
+    let add = |kind: ListKind, name: &str, values: Vec<&str>| -> AppResult<()> {
+        let mut record = MasterRecord::new(company_id, kind);
+        record.name = name.to_string();
+        record.values = values.into_iter().map(String::from).collect();
+        repo.save(&record).map(|_| ())
+    };
+    for (name, desc) in DEMO_UNITS {
+        add(ListKind::Units, name, vec![desc])?;
+    }
+    for (name, desc) in DEMO_CATEGORIES {
+        add(ListKind::Categories, name, vec![desc])?;
+    }
+    for (name, city, manager, phone) in DEMO_STORES {
+        add(ListKind::Stores, name, vec![city, manager, phone])?;
+    }
+    Ok(())
+}
+
 fn create_products(
     inventory: &InventoryService,
     rng: &mut impl Rng,
+    db: &memonbooks::database::database::Database,
     company_id: i64,
 ) -> AppResult<Vec<i64>> {
+    use memonbooks::backend::inventory::items::ItemCatalog;
+    let catalog = ItemCatalog::new(db.clone());
     let mut ids = Vec::with_capacity(PRODUCT_COUNT);
     for i in 0..PRODUCT_COUNT {
         let name = product_name(rng);
@@ -895,10 +1098,39 @@ fn create_products(
         );
         product.cost_price = Decimal::new(rng.gen_range(500..15000), 2); // $5.00 - $150.00
         product.sale_price = product.cost_price * dec!(1.6); // simple markup, still realistic-looking
+        product.wholesale_price = (product.cost_price * dec!(1.3)).round_dp(2);
+        product.reorder_level = Decimal::from(rng.gen_range(10..80));
+        product.unit_of_measure = DEMO_UNITS.choose(rng).unwrap().0.to_string();
+        product.category_id = catalog.category_id(company_id, DEMO_CATEGORIES.choose(rng).unwrap().0)?;
         let created = inventory.create_product(&product)?;
         ids.push(created.id.unwrap());
     }
     Ok(ids)
+}
+
+/// Gives the first warehouses some stock (a dozen items each, in quantities
+/// that fill some racks, leave some part full and keep a few at or below the
+/// reorder level), so the racks and the stock tabs have something to show.
+fn seed_stock(
+    db: &memonbooks::database::database::Database,
+    rng: &mut impl Rng,
+    company_id: i64,
+    warehouse_ids: &[i64],
+    product_ids: &[i64],
+) -> AppResult<()> {
+    use memonbooks::backend::inventory::stock_movements::{MovementType, StockMovement};
+    use memonbooks::backend::repositories::inventory_repository::InventoryRepository;
+    let repo = InventoryRepository::new(db.clone());
+    let day = Utc::now().date_naive() - chrono::Duration::days(30);
+    for warehouse_id in warehouse_ids.iter().take(6) {
+        let mut chosen = product_ids.to_vec();
+        chosen.shuffle(rng);
+        for product_id in chosen.into_iter().take(12) {
+            let quantity = Decimal::from(rng.gen_range(5..600));
+            repo.record_movement(&StockMovement::new(company_id, product_id, *warehouse_id, day, MovementType::Purchase, quantity))?;
+        }
+    }
+    Ok(())
 }
 
 fn create_warehouses(
@@ -914,9 +1146,9 @@ fn create_warehouses(
         .flat_map(|city| WAREHOUSE_TYPES.iter().map(move |kind| (*city, *kind)))
         .collect();
     combos.shuffle(rng);
-    combos.truncate(WAREHOUSE_COUNT);
+    combos.truncate(small_cap(WAREHOUSE_COUNT));
 
-    let mut ids = Vec::with_capacity(WAREHOUSE_COUNT);
+    let mut ids = Vec::with_capacity(small_cap(WAREHOUSE_COUNT));
     for (i, (city, kind)) in combos.into_iter().enumerate() {
         let name = format!("DEMO- {city} {kind}");
         let code = format!("DEMO-WH-{:04}", i + 1);
@@ -925,6 +1157,10 @@ fn create_warehouses(
         let area = PK_INDUSTRIAL_AREAS.choose(rng).unwrap();
         warehouse.address = Some(format!("Plot {plot}, {area}, {city}, Pakistan"));
         warehouse.is_active = rng.gen_bool(0.9);
+        warehouse.city = Some(city.to_string());
+        warehouse.warehouse_type = ["Main", "Branch", "Retail", "Transit"][i % 4].to_string();
+        warehouse.manager = Some(full_name(rng));
+        warehouse.phone = Some(format!("03{:02}-{:07}", rng.gen_range(0..50), rng.gen_range(0..9_999_999)));
         let created = inventory.create_warehouse(&warehouse)?;
         ids.push(created.id.unwrap());
     }
@@ -981,8 +1217,8 @@ fn create_bank_accounts(
     company_id: i64,
     accounts: &HashMap<&str, i64>,
 ) -> AppResult<Vec<i64>> {
-    let mut ids = Vec::with_capacity(BANK_ACCOUNT_COUNT);
-    for i in 0..BANK_ACCOUNT_COUNT {
+    let mut ids = Vec::with_capacity(small_cap(BANK_ACCOUNT_COUNT));
+    for i in 0..small_cap(BANK_ACCOUNT_COUNT) {
         let (display_name, gl_key, iban_bank_code, currency) = PK_BANKS[i % PK_BANKS.len()];
         let account_number = pk_iban(iban_bank_code, i);
         let mut bank_account = BankAccount::new(
@@ -1134,6 +1370,7 @@ fn create_bills(
 
 #[allow(clippy::too_many_arguments)]
 fn create_pos_sales(
+    db: &Database,
     sales: &SalesService,
     rng: &mut impl Rng,
     company_id: i64,
@@ -1196,6 +1433,22 @@ fn create_pos_sales(
                 vec![(PaymentMethod::Card, accounts["bank_operating"])]
             };
 
+            // POS refuses to sell what is not on hand: receive it first.
+            if let Some(terminal) = sales
+                .list_terminals(company_id)?
+                .iter()
+                .find(|t| t.id == Some(terminal_id))
+            {
+                memonbooks::backend::repositories::inventory_repository::InventoryRepository::new(db.clone())
+                    .record_movement(&memonbooks::backend::inventory::stock_movements::StockMovement::new(
+                        company_id,
+                        product_id,
+                        terminal.warehouse_id,
+                        sale_date,
+                        memonbooks::backend::inventory::stock_movements::MovementType::Purchase,
+                        quantity,
+                    ))?;
+            }
             sales.post_pos_sale(&sale, &payment_accounts)?;
             posted += 1;
         }
@@ -1833,4 +2086,202 @@ fn create_payroll_runs(
         posted += 1;
     }
     Ok(posted)
+}
+
+/// Documents of the 14 workflow screens and the Employees screen (the workflow engine's own tables), so those
+/// screens have rows to show. Failures are reported and skipped; this data is only for looking at the screens.
+fn seed_workflow_documents(db: &memonbooks::database::database::Database, company_id: i64) {
+    use memonbooks::backend::repositories::{
+        accounting_repository::AccountingRepository, inventory_repository::InventoryRepository,
+        party_repository::PartyRepository,
+    };
+    use memonbooks::backend::services::document_service::DocumentService;
+    use memonbooks::backend::transactions::documents::{Document, Kind};
+    let link = |id: Option<i64>, name: String| format!("{} \u{b7} {name}", id.unwrap_or_default());
+    let customers: Vec<String> = PartyRepository::new(db.clone())
+        .list_customers_for_company(company_id)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|c| c.is_active)
+        .take(5)
+        .map(|c| link(c.id, c.name))
+        .collect();
+    let vendors: Vec<String> = PartyRepository::new(db.clone())
+        .list_vendors_for_company(company_id)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|v| v.is_active)
+        .take(5)
+        .map(|v| link(v.id, v.name))
+        .collect();
+    let items: Vec<String> = InventoryRepository::new(db.clone())
+        .list_products_for_company(company_id)
+        .unwrap_or_default()
+        .into_iter()
+        .take(6)
+        .map(|p| link(p.id, p.name))
+        .collect();
+    let warehouse = InventoryRepository::new(db.clone())
+        .list_warehouses_for_company(company_id)
+        .unwrap_or_default()
+        .into_iter()
+        .next()
+        .map(|w| link(w.id, w.name))
+        .unwrap_or_default();
+    let accounts = AccountingRepository::new(db.clone()).list_accounts_for_company(company_id).unwrap_or_default();
+    let account = |names: &[&str]| -> String {
+        accounts
+            .iter()
+            .find(|a| names.contains(&a.account_name.as_str()))
+            .map(|a| link(a.id, format!("{} {}", a.account_code, a.account_name)))
+            .unwrap_or_default()
+    };
+    let cash = account(&["Cash", "Cash in Hand", "Petty Cash"]);
+    let bank = accounts
+        .iter()
+        .find(|a| a.account_name.contains("Bank") && !a.account_name.contains("Fee"))
+        .map(|a| link(a.id, format!("{} {}", a.account_code, a.account_name)))
+        .unwrap_or_default();
+    let revenue = account(&["Sales", "Sales Revenue"]);
+    let rent = account(&["Rent Expense"]);
+    // Stock for the demo sales to deliver (opening movements into the first warehouse).
+    let _ = db.with_connection(|c| {
+        c.execute(
+            "INSERT INTO stock_movements(company_id,product_id,warehouse_id,movement_date,movement_type,quantity_delta,reference) \
+             SELECT ?1, p.id, w.id, '2020-01-01', 'opening_stock', '500', 'opening' FROM products p, \
+             (SELECT id FROM warehouses WHERE company_id=?1 ORDER BY id LIMIT 1) w WHERE p.company_id=?1",
+            [company_id],
+        )?;
+        Ok(())
+    });
+    let service = DocumentService::new(db.clone());
+    let today = Utc::now().date_naive();
+    let mut made = 0;
+    let mut save = |d: Document| match service.save(&d) {
+        Ok(_) => made += 1,
+        Err(err) => eprintln!("workflow seed: {} {}: {err}", d.kind.label(), d.status),
+    };
+    let day = |back: u64| (today - chrono::Days::new(back)).to_string();
+    let trade = |kind: Kind, i: usize, status: &str| {
+        let mut d = Document::new(company_id, kind);
+        d.status = status.into();
+        d.set("Date", day(i as u64 * 4 + 1));
+        d.set("Due Date", day(0));
+        for party in ["Customer", "Vendor"] {
+            if kind.headers().contains(&party) {
+                let list = if party == "Customer" { &customers } else { &vendors };
+                d.set(party, list.get(i % list.len().max(1)).cloned().unwrap_or_default());
+            }
+        }
+        if kind.headers().contains(&"Location") {
+            d.set("Location", warehouse.clone());
+        }
+        d.lines.clear();
+        for n in 0..2 {
+            let mut l = std::collections::BTreeMap::new();
+            l.insert("Item".to_string(), items.get((i + n) % items.len().max(1)).cloned().unwrap_or_default());
+            for (k, v) in [("Qty", "5"), ("Ordered", "5"), ("Received", "5"), ("Accepted", "5"), ("Delivered", "5"), ("Rate", "1200"), ("Unit Price", "1200"), ("Unit Cost", "1200")] {
+                if kind.lines().contains(&k) {
+                    l.insert(k.into(), v.into());
+                }
+            }
+            d.lines.push(l);
+        }
+        d
+    };
+    use memonbooks::backend::transactions::documents::{PURCHASE, SALE};
+    for kind in SALE.iter().chain(PURCHASE.iter()) {
+        let statuses = kind.statuses();
+        for i in 0..6 {
+            save(trade(*kind, i, statuses[(i * 7 / 3) % statuses.len()].min(statuses[0].max("Draft"))));
+        }
+    }
+    // The statuses above are all "Draft" for the first pass; add a few that move through the flow.
+    for kind in SALE.iter().chain(PURCHASE.iter()) {
+        let statuses = kind.statuses();
+        for (i, status) in statuses.iter().enumerate().skip(1) {
+            save(trade(*kind, i + 6, status));
+        }
+    }
+    for kind in [Kind::CashReceipt, Kind::BankReceipt, Kind::CashPayment, Kind::BankPayment] {
+        for (i, status) in ["Posted", "Posted", "Draft"].into_iter().enumerate() {
+            let mut d = Document::new(company_id, kind);
+            d.status = status.into();
+            d.set("Date", day(i as u64 * 5 + 1));
+            let receipt = matches!(kind, Kind::CashReceipt | Kind::BankReceipt);
+            let party = if receipt { &customers } else { &vendors };
+            d.set(if receipt { "Customer" } else { "Vendor" }, party.get(i).cloned().unwrap_or_default());
+            d.set("Contra Account", revenue.clone());
+            d.set("Cash Account", cash.clone());
+            d.set("Bank Account", bank.clone());
+            d.lines.clear();
+            let mut l = std::collections::BTreeMap::new();
+            l.insert(if receipt { "Customer" } else { "Vendor" }.to_string(), party.get(i).cloned().unwrap_or_default());
+            l.insert("Amount".into(), (25000 + i * 7500).to_string());
+            d.lines.push(l);
+            save(d);
+        }
+    }
+    for (i, status) in ["Posted", "Posted", "Draft", "Pending Approval", "Approved"].into_iter().enumerate() {
+        let mut d = Document::new(company_id, Kind::JournalVoucher);
+        d.status = status.into();
+        d.set("Date", day(i as u64 * 6 + 2));
+        d.set("Narration", "Monthly rent accrual");
+        d.lines.clear();
+        for (acc, dr, cr) in [(rent.clone(), "45000", "0"), (cash.clone(), "0", "45000")] {
+            let mut l = std::collections::BTreeMap::new();
+            l.insert("Account".to_string(), acc);
+            l.insert("Narration".into(), "Rent".into());
+            l.insert("Debit".into(), dr.into());
+            l.insert("Credit".into(), cr.into());
+            d.lines.push(l);
+        }
+        save(d);
+    }
+    let people = [
+        ("Ayesha", "Khan", "Sales", "Sales Manager"),
+        ("Bilal", "Ahmed", "Warehouse", "Store Keeper"),
+        ("Sana", "Iqbal", "Accounts", "Accountant"),
+        ("Hamza", "Ali", "Sales", "Sales Executive"),
+        ("Fatima", "Noor", "HR", "HR Officer"),
+        ("Usman", "Raza", "Warehouse", "Driver"),
+    ];
+    for (first, last, dept, role) in people {
+        let mut d = Document::new(company_id, Kind::Employee);
+        d.set("First Name", first);
+        d.set("Last Name", last);
+        d.set("Department", dept);
+        d.set("Designation", role);
+        d.set("Mobile No", "0300-1234567");
+        d.set("Email Address", format!("{}@example-demo.test", first.to_lowercase()));
+        d.set("Basic Salary / Hourly Rate", "85000");
+        save(d);
+    }
+    // HR Admin: departments with a required headcount, and a few marked days this month.
+    {
+        use memonbooks::backend::master_lists::{ListKind, MasterListRepository, MasterRecord};
+        let repo = MasterListRepository::new(db.clone());
+        for (name, required) in [("Sales", "4"), ("Warehouse", "3"), ("Accounts", "2"), ("HR", "2"), ("Production", "2")] {
+            let mut record = repo
+                .list(company_id, ListKind::Departments)
+                .unwrap_or_default()
+                .into_iter()
+                .find(|r| r.name == name)
+                .unwrap_or_else(|| {
+                    let mut fresh = MasterRecord::new(company_id, ListKind::Departments);
+                    fresh.name = name.to_string();
+                    fresh
+                });
+            record.values = vec![required.to_string()];
+            let _ = repo.save(&record);
+        }
+        let today = Utc::now().date_naive();
+        for (i, (name, status)) in [("Ayesha Khan", "Absent"), ("Bilal Ahmed", "Late"), ("Sana Iqbal", "Leave"), ("Hamza Ali", "Half Day"), ("Ayesha Khan", "Late")].into_iter().enumerate() {
+            let mut record = MasterRecord::new(company_id, ListKind::Attendance);
+            record.name = name.to_string();
+            record.values = vec![(today - chrono::Days::new(i as u64 + 1)).to_string(), status.to_string(), "09:20".into(), "18:00".into()];
+            let _ = repo.save(&record);
+        }
+    }
+    println!("Workflow documents and employees: {made}");
 }

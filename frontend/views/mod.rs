@@ -5,8 +5,10 @@ pub mod hr;
 pub mod inventory;
 pub mod pos;
 pub mod reports;
-pub mod sales;
+pub mod search;
 pub mod settings;
+pub mod setup;
+pub mod workflows;
 
 use std::path::{Path, PathBuf};
 

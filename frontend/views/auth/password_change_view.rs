@@ -4,16 +4,16 @@
 //! `src/main.rs` gates on it ahead of normal route rendering, with no
 //! way to navigate around it.
 
-use iced::widget::{button, column, container, text, text_input};
-use iced::{Element, Length};
+use iced::widget::{button, column, text, text_input};
+use iced::Element;
 
 use crate::backend::core::users::User;
 use crate::backend::services::auth_service::AuthService;
 use crate::frontend::components::button as button_style;
 use crate::frontend::components::colors::Theme;
 use crate::frontend::components::inputs;
+use crate::frontend::components::{labels, panels};
 use crate::frontend::components::spacing;
-use crate::frontend::components::typography;
 use crate::frontend::views::Ctx;
 
 #[derive(Debug, Clone, Default)]
@@ -74,21 +74,19 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx, current_user: &Use
 
 pub fn view(state: &State, theme: Theme) -> Element<'_, Message> {
     let mut content = column![
-        text("Change Your Password").size(typography::title()),
-        text("You must set a new password before continuing.").color(theme.primary()),
-        text("Current password"),
+        labels::field_label(theme, "Current password"),
         text_input("Current password", &state.current_password)
             .style(inputs::text(theme))
             .on_input(Message::CurrentPasswordChanged)
             .secure(true)
             .padding(spacing::SM),
-        text("New password"),
+        labels::field_label(theme, "New password"),
         text_input("New password", &state.new_password)
             .style(inputs::text(theme))
             .on_input(Message::NewPasswordChanged)
             .secure(true)
             .padding(spacing::SM),
-        text("Confirm new password"),
+        labels::field_label(theme, "Confirm new password"),
         text_input("Confirm new password", &state.confirm_password)
             .style(inputs::text(theme))
             .on_input(Message::ConfirmPasswordChanged)
@@ -99,19 +97,18 @@ pub fn view(state: &State, theme: Theme) -> Element<'_, Message> {
             .on_press(Message::Submit)
             .padding(spacing::SM),
     ]
-    .spacing(spacing::SPACE_12)
-    .max_width(360);
+    .spacing(spacing::SPACE_12);
 
     if let Some(error) = &state.error {
         content = content.push(text(error.clone()).color(theme.negative_front()));
     }
 
-    container(content)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
-        .into()
+    panels::auth_card(
+        theme,
+        "Change your password",
+        "You must set a new password before continuing.",
+        content.into(),
+    )
 }
 
 #[cfg(test)]
@@ -254,5 +251,13 @@ mod tests {
             &refetched.password_hash
         )
         .unwrap());
+    }
+
+    #[test]
+    fn the_change_password_card_builds_in_both_themes() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let state = State::default();
+            let _: Element<'_, Message> = view(&state, theme);
+        }
     }
 }

@@ -1,6 +1,7 @@
 //! A customer: who invoices (Development Order step 10) and receivables
 //! (this step) are owed by.
 
+use chrono::NaiveDate;
 use rust_decimal::Decimal;
 
 use crate::backend::core::errors::{AppError, AppResult};
@@ -26,6 +27,15 @@ pub struct Customer {
     /// for customers created before this field existed; every customer
     /// created through `Customer::new` gets one automatically.
     pub reference_code: Option<String>,
+    /// The company the customer trades as; the table shows the name when blank.
+    pub company_name: Option<String>,
+    pub contact_person: Option<String>,
+    pub mailing_address: Option<String>,
+    pub notes: Option<String>,
+    /// What the customer owed before the books started (a debit).
+    pub opening_balance: Decimal,
+    /// The day the customer was added ("Account since").
+    pub created_on: Option<NaiveDate>,
 }
 
 impl Customer {
@@ -41,6 +51,12 @@ impl Customer {
             payment_terms_days: 30,
             is_active: true,
             reference_code: Some(reference_code::generate_code("CUST")),
+            company_name: None,
+            contact_person: None,
+            mailing_address: None,
+            notes: None,
+            opening_balance: Decimal::ZERO,
+            created_on: Some(chrono::Utc::now().date_naive()),
         }
     }
 }

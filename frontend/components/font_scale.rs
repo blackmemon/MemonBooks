@@ -17,8 +17,6 @@
 
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
-use super::spacing;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FontScale {
     Small,
@@ -102,21 +100,10 @@ pub fn window_width() -> f32 {
     f32::from_bits(WINDOW_WIDTH.load(Ordering::Relaxed))
 }
 
-/// How much the type grows with the window, from the shared breakpoints:
-/// slightly smaller when narrow, the base size when medium, larger from
-/// 1200 and larger again from 1700 (about a 1920 screen). iced already
-/// works in logical pixels, so the display's own scale factor is applied
-/// on top of this by the window system.
-pub fn width_factor(width: f32) -> f32 {
-    if width < spacing::BREAKPOINT_NARROW {
-        0.9
-    } else if width < spacing::BREAKPOINT_WIDE {
-        1.0
-    } else if width < spacing::BREAKPOINT_XWIDE {
-        1.1
-    } else {
-        1.2
-    }
+/// Window width does not change the type: the artifact design has one
+/// fixed scale (base 14 px). Kept as a function so callers need no change.
+pub fn width_factor(_width: f32) -> f32 {
+    1.0
 }
 
 /// Applies the user's Font Size choice and the window-width factor to a

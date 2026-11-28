@@ -1,6 +1,7 @@
 //! A real-world bank account, linked to the GL asset account that
 //! represents it in the chart of accounts.
 
+use chrono::NaiveDate;
 use rust_decimal::Decimal;
 
 use crate::backend::core::errors::{AppError, AppResult};
@@ -91,7 +92,17 @@ pub struct BankAccount {
     /// Balance carried in from before the first posted transaction, in
     /// the account's normal direction (see [`BankAccountType`]).
     pub opening_balance: Decimal,
+    /// The name the account goes by on its card (`Bank – Main`).
+    pub account_title: String,
+    /// `Current`, `Savings` or `Cash`.
+    pub account_kind: String,
+    pub branch: String,
+    /// The day the account was opened.
+    pub opened_on: Option<NaiveDate>,
 }
+
+/// The kinds of account the form offers.
+pub const ACCOUNT_KINDS: [&str; 3] = ["Current", "Savings", "Cash"];
 
 impl BankAccount {
     pub fn new(
@@ -113,6 +124,19 @@ impl BankAccount {
             sub_company: String::new(),
             account_type: BankAccountType::default(),
             opening_balance: Decimal::ZERO,
+            account_title: String::new(),
+            account_kind: ACCOUNT_KINDS[0].to_string(),
+            branch: String::new(),
+            opened_on: Some(chrono::Utc::now().date_naive()),
+        }
+    }
+
+    /// What the card calls the account: its title, else its bank.
+    pub fn display_title(&self) -> &str {
+        if self.account_title.trim().is_empty() {
+            &self.bank_name
+        } else {
+            &self.account_title
         }
     }
 
@@ -153,8 +177,13 @@ impl Validate for BankAccount {
         }
         require_non_empty("bank name", &self.bank_name)?;
         require_max_length("bank name", &self.bank_name, 200)?;
-        require_non_empty("account number", &self.account_number)?;
+        // A cash account has no number.
         require_max_length("account number", &self.account_number, 50)?;
+        require_max_length("account title", &self.account_title, 200)?;
+        require_max_length("branch", &self.branch, 200)?;
+        if !ACCOUNT_KINDS.contains(&self.account_kind.as_str()) {
+            return Err(AppError::Validation("account type must be Current, Savings or Cash".into()));
+        }
         require_max_length("parent company", &self.parent_company, 200)?;
         require_max_length("sub company", &self.sub_company, 200)?;
         crate::backend::currency::currencies::validate_currency_code(&self.currency_code)?;

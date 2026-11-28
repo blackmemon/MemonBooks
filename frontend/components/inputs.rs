@@ -8,15 +8,21 @@ use crate::frontend::components::states;
 pub fn text(theme: Theme) -> impl Fn(&iced::Theme, Status) -> Style {
     move |_iced_theme: &iced::Theme, status: Status| {
         let background = match status {
-            Status::Hovered => theme.surface_hover(),
+            Status::Hovered => theme.surface(),
             Status::Focused => theme.surface(),
             Status::Disabled => theme.neutral_bg(),
             _ => theme.surface(),
         };
 
+        // `.inp`: `--bd` border; focus draws `--pri-ink` (the artifact adds a
+        // 3 px ring, drawn here as a thicker border).
         let border_color = match status {
-            Status::Hovered | Status::Focused => theme.neutral_border_hover(),
+            Status::Focused => theme.neutral_border_hover(),
             _ => theme.neutral_border(),
+        };
+        let border_width = match status {
+            Status::Focused => states::FOCUS_BORDER_WIDTH,
+            _ => states::STYLES_BORDER_WIDTH_ALPHA,
         };
 
         let text_color = match status {
@@ -29,8 +35,8 @@ pub fn text(theme: Theme) -> impl Fn(&iced::Theme, Status) -> Style {
 
             border: Border {
                 color: border_color,
-                width: states::TEXTBOX_WIDTH_ALPHA,
-                radius: states::RADIUS_SM.into(),
+                width: border_width,
+                radius: states::RADIUS_MD.into(),
             },
 
             icon: theme.neutral_front(),
@@ -39,7 +45,7 @@ pub fn text(theme: Theme) -> impl Fn(&iced::Theme, Status) -> Style {
 
             selection: Color {
                 a: states::TEXTBOX_SELECTION_TINT_ALPHA,
-                ..theme.primary()
+                ..theme.primary_ink()
             },
         }
     }
@@ -48,15 +54,19 @@ pub fn text(theme: Theme) -> impl Fn(&iced::Theme, Status) -> Style {
 pub fn text_edit(theme: Theme) -> impl Fn(&iced::Theme, EditStatus) -> EditStyle {
     move |_iced_theme: &iced::Theme, status: EditStatus| {
         let background = match status {
-            EditStatus::Hovered => theme.surface_hover(),
+            EditStatus::Hovered => theme.surface(),
             EditStatus::Focused => theme.surface(),
             EditStatus::Disabled => theme.neutral_bg(),
             _ => theme.surface(),
         };
 
         let border_color = match status {
-            EditStatus::Hovered | EditStatus::Focused => theme.neutral_border_hover(),
+            EditStatus::Focused => theme.neutral_border_hover(),
             _ => theme.neutral_border(),
+        };
+        let border_width = match status {
+            EditStatus::Focused => states::FOCUS_BORDER_WIDTH,
+            _ => states::STYLES_BORDER_WIDTH_ALPHA,
         };
 
         let text_color = match status {
@@ -69,8 +79,8 @@ pub fn text_edit(theme: Theme) -> impl Fn(&iced::Theme, EditStatus) -> EditStyle
 
             border: Border {
                 color: border_color,
-                width: states::TEXTBOX_WIDTH_ALPHA,
-                radius: states::RADIUS_SM.into(),
+                width: border_width,
+                radius: states::RADIUS_MD.into(),
             },
 
             icon: theme.neutral_front(),
@@ -79,8 +89,28 @@ pub fn text_edit(theme: Theme) -> impl Fn(&iced::Theme, EditStatus) -> EditStyle
 
             selection: Color {
                 a: states::TEXTBOX_SELECTION_TINT_ALPHA,
-                ..theme.primary()
+                ..theme.primary_ink()
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::widget::text_input::Status;
+
+    #[test]
+    fn a_focused_input_draws_a_thicker_ink_border() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let idle = text(theme)(&iced::Theme::Light, Status::Active);
+            let focused = text(theme)(&iced::Theme::Light, Status::Focused);
+            assert_eq!(idle.border.color, theme.neutral_border());
+            assert_eq!(idle.border.width, 1.0);
+            assert_eq!(focused.border.color, theme.primary_ink());
+            assert!(focused.border.width > idle.border.width);
+            assert_eq!(idle.border.radius.top_left, states::RADIUS_MD);
+            assert_eq!(idle.background, Background::Color(theme.surface()));
         }
     }
 }

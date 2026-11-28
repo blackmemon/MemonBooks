@@ -1,0 +1,6 @@
+{
+  "name": "artifact-render",
+  "private": true,
+  "description": "Renders docs/artifact-design/Memonbooks.html to PNG for comparison with the app",
+  "dependencies": { "playwright": "^1.65.0" }
+}

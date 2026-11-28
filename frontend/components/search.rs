@@ -18,9 +18,9 @@ pub fn input<'a, M: Clone + 'a>(
         .style(inputs::text(theme))
         .on_input(on_input)
         .padding(Padding {
-            top: spacing::SM,
+            top: spacing::SPACE_10,
             right: spacing::SPACE_12,
-            bottom: spacing::SM,
+            bottom: spacing::SPACE_10,
             left: spacing::SEARCH_ICON_INSET,
         })
         .size(typography::label())

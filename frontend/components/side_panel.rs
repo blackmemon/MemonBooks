@@ -5,18 +5,19 @@ use crate::frontend::components::colors::Theme;
 use crate::frontend::components::spacing;
 use crate::frontend::components::{borders, states};
 
-pub const WIDTH: f32 = 380.0;
+/// `.drw`: the drawer is 360 px wide.
+pub const WIDTH: f32 = 360.0;
 
 pub fn card<'a, Message: Clone + 'a>(
     theme: Theme,
     content: Element<'a, Message>,
 ) -> Element<'a, Message> {
     container(content)
-        .padding(spacing::LG)
+        .padding(spacing::card_pad())
         .width(Length::Fixed(WIDTH))
         .height(Length::Fill)
         .style(move |_iced_theme: &iced::Theme| container::Style {
-            background: Some(Background::Color(theme.surface())),
+            background: Some(Background::Color(theme.popover())),
             border: borders::card(theme, states::RADIUS_LG),
             ..container::Style::default()
         })

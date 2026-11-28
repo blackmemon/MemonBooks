@@ -81,6 +81,162 @@ pub fn list_recent(db: &Database, limit: i64) -> AppResult<Vec<AuditLog>> {
     })
 }
 
+/// One row of the Audit Log or Change Log page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogRow {
+    pub id: i64,
+    pub time: String,
+    pub user: String,
+    pub action: String,
+    /// The action as a person reads it ("Failed sign in").
+    pub event: String,
+    pub entity: String,
+    pub detail: String,
+    /// Success, Failed or Denied.
+    pub result: String,
+}
+
+/// The artifact's event names for the actions it knows; any other action
+/// reads as its last part with spaces and a capital ("document_saved" is
+/// "Document saved").
+pub fn event_label(action: &str) -> String {
+    match action {
+        "auth.sign_in" => return "Sign in".into(),
+        "auth.sign_in_failed" => return "Failed sign in".into(),
+        "auth.password_reset" => return "Password reset".into(),
+        "access.denied" => return "Permission denied".into(),
+        "record.viewed" => return "Record viewed".into(),
+        "report.run" => return "Report run".into(),
+        "export" => return "Export".into(),
+        _ => {}
+    }
+    let last = action.rsplit('.').next().unwrap_or(action).replace('_', " ");
+    let mut chars = last.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+/// Success, Failed or Denied, from the action's name.
+pub fn result_of(action: &str) -> &'static str {
+    if action.contains("failed") {
+        "Failed"
+    } else if action.contains("denied") {
+        "Denied"
+    } else {
+        "Success"
+    }
+}
+
+/// Records a change (`change.<what>`): what was created, edited, posted or
+/// unposted. The Change Log shows these; the Audit Log shows everything.
+pub fn record_change(db: &Database, user_id: Option<i64>, what: &str, entity_type: &str, entity_id: &str, detail: &str) {
+    record_event(db, user_id, &format!("change.{what}"), entity_type, entity_id, detail);
+}
+
+/// Records any audit event (sign-ins, denials, exports) at the current time.
+pub fn record_event(db: &Database, user_id: Option<i64>, action: &str, entity_type: &str, entity_id: &str, detail: &str) {
+    let mut entry = AuditLog::new(action);
+    entry.user_id = user_id;
+    entry.entity_type = Some(entity_type.to_string()).filter(|t| !t.is_empty());
+    entry.entity_id = Some(entity_id.to_string()).filter(|t| !t.is_empty());
+    entry.detail = Some(detail.to_string());
+    let _ = db.with_connection(|conn| record(conn, &entry));
+}
+
+/// [`record_event`] at a given time (`YYYY-MM-DDTHH:MM:SSZ`), for demo data.
+pub fn record_event_at(db: &Database, user_id: Option<i64>, action: &str, entity_type: &str, entity_id: &str, detail: &str, at: &str) {
+    let _ = db.with_connection(|conn| {
+        conn.execute(
+            "INSERT INTO audit_logs (user_id, action, entity_type, entity_id, detail, occurred_at) VALUES (?1, ?2, ?3, NULLIF(?4, ''), ?5, ?6)",
+            params![user_id, action, Some(entity_type).filter(|t| !t.is_empty()), entity_id, detail, at],
+        )?;
+        Ok(())
+    });
+}
+
+/// Log rows newest first whose action starts with `prefix` (blank = all) and
+/// whose text contains every word of `query`.
+pub fn search(db: &Database, prefix: &str, query: &str, limit: i64) -> AppResult<Vec<LogRow>> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    let rows = db.with_connection(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT a.id, a.occurred_at, a.user_id, u.display_name, a.action, COALESCE(a.entity_type, ''), COALESCE(a.entity_id, ''), COALESCE(a.detail, '')
+             FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id
+             WHERE a.action LIKE ?1 || '%' ORDER BY a.occurred_at DESC, a.id DESC LIMIT ?2",
+        )?;
+        let mapped = stmt.query_map(params![prefix, limit.max(1) * 20], |r| {
+            let action: String = r.get(4)?;
+            Ok(LogRow {
+                id: r.get(0)?,
+                time: r.get::<_, String>(1)?.replace('T', " ").trim_end_matches('Z').split('.').next().unwrap_or("").to_string(),
+                user: match (r.get::<_, Option<String>>(3)?, r.get::<_, Option<i64>>(2)?) {
+                    (Some(name), _) => name,
+                    (None, Some(id)) => format!("User {id}"),
+                    _ => "System".to_string(),
+                },
+                event: event_label(&action),
+                result: result_of(&action).to_string(),
+                action,
+                entity: format!("{} {}", r.get::<_, String>(5)?, r.get::<_, String>(6)?).trim().to_string(),
+                detail: r.get(7)?,
+            })
+        })?;
+        mapped.collect::<Result<Vec<_>, _>>().map_err(crate::backend::core::errors::AppError::from)
+    })?;
+    Ok(rows
+        .into_iter()
+        .filter(|row| {
+            let haystack = format!("{} {} {} {}", row.action, row.entity, row.detail, row.user).to_lowercase();
+            words.iter().all(|w| haystack.contains(w))
+        })
+        .take(limit as usize)
+        .collect())
+}
+
+/// The Audit Log's filter card.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AuditFilter {
+    pub user: String,
+    pub from: String,
+    pub to: String,
+    pub event: String,
+    pub record: String,
+    pub result: String,
+}
+
+impl AuditFilter {
+    pub fn matches(&self, row: &LogRow) -> bool {
+        let day = row.time.get(..10).unwrap_or("");
+        (self.user.is_empty() || row.user == self.user)
+            && (self.event.is_empty() || row.event == self.event)
+            && (self.result.is_empty() || row.result == self.result)
+            && (self.record.is_empty() || row.entity.to_lowercase().contains(&self.record.to_lowercase()))
+            && (self.from.is_empty() || day >= self.from.as_str())
+            && (self.to.is_empty() || day <= self.to.as_str())
+    }
+}
+
+/// `(events counted, sequence has no gaps, a check number)`: the audit log
+/// is only ever appended to, so its ids must run 1..n without a hole.
+pub fn verify_integrity(db: &Database) -> AppResult<(usize, bool, i64)> {
+    db.with_connection(|conn| {
+        let mut stmt = conn.prepare("SELECT id, action, occurred_at FROM audit_logs ORDER BY id")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
+        let (mut count, mut ok, mut sum) = (0usize, true, 7i64);
+        for row in rows {
+            let (id, action, at) = row?;
+            count += 1;
+            if id != count as i64 {
+                ok = false;
+            }
+            sum = (sum * 31 + (id.to_string().len() + action.len() + at.len()) as i64) % 1_000_003;
+        }
+        Ok((count, ok, sum))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,6 +244,7 @@ mod tests {
     fn db_with_schema() -> Database {
         let db = Database::open_in_memory().unwrap();
         db.run_migrations(MIGRATIONS).unwrap();
+        db.run_migrations(crate::backend::repositories::user_repository::MIGRATIONS).unwrap();
         db
     }
 
@@ -119,5 +276,51 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(list_recent(&db, 2).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn changes_are_recorded_and_found_by_prefix_and_words() {
+        let db = db_with_schema();
+        record_change(&db, Some(2), "document_saved", "Sale Invoice", "SI-1001", "Posted");
+        record_change(&db, None, "list_saved", "Stores", "ST-01", "Clifton Outlet");
+        db.with_connection(|conn| record(conn, &AuditLog::new("auth.login_succeeded"))).unwrap();
+        assert_eq!(search(&db, "", "", 10).unwrap().len(), 3, "the audit log shows everything");
+        let changes = search(&db, "change.", "", 10).unwrap();
+        assert_eq!(changes.len(), 2, "the change log shows changes only");
+        assert_eq!(changes[1].user, "User 2");
+        assert_eq!(search(&db, "change.", "clifton stores", 10).unwrap().len(), 1);
+        assert!(search(&db, "change.", "nothing here", 10).unwrap().is_empty());
+        assert_eq!(search(&db, "", "", 1).unwrap().len(), 1, "the limit is kept");
+    }
+
+    #[test]
+    fn events_read_like_the_artifact_and_filters_narrow_the_rows() {
+        let db = db_with_schema();
+        record_event_at(&db, None, "auth.sign_in", "", "", "", "2026-11-19T08:10:00Z");
+        record_event_at(&db, None, "auth.sign_in_failed", "", "farhan", "", "2026-11-21T09:13:00Z");
+        record_event_at(&db, None, "access.denied", "Settings", "", "", "2026-11-23T09:25:00Z");
+        let rows = search(&db, "", "", 10).unwrap();
+        assert_eq!(rows.iter().map(|r| r.event.as_str()).collect::<Vec<_>>(), ["Permission denied", "Failed sign in", "Sign in"]);
+        assert_eq!(rows[1].result, "Failed");
+        assert_eq!(rows[1].time, "2026-11-21 09:13:00");
+        let only_failed = AuditFilter { result: "Failed".into(), ..Default::default() };
+        assert_eq!(rows.iter().filter(|r| only_failed.matches(r)).count(), 1);
+        let window = AuditFilter { from: "2026-11-20".into(), to: "2026-11-22".into(), ..Default::default() };
+        assert_eq!(rows.iter().filter(|r| window.matches(r)).count(), 1);
+        let by_record = AuditFilter { record: "SETT".into(), ..Default::default() };
+        assert_eq!(rows.iter().filter(|r| by_record.matches(r)).count(), 1);
+        assert_eq!(event_label("change.document_saved"), "Document saved");
+    }
+
+    #[test]
+    fn the_integrity_check_counts_events_and_passes_for_an_unbroken_log() {
+        let db = db_with_schema();
+        for i in 0..4 {
+            db.with_connection(|conn| record(conn, &AuditLog::new(format!("event.{i}")))).unwrap();
+        }
+        let (count, ok, _) = verify_integrity(&db).unwrap();
+        assert_eq!((count, ok), (4, true));
+        db.with_connection(|conn| Ok(conn.execute("DELETE FROM audit_logs WHERE id = 2", [])?)).unwrap();
+        assert!(!verify_integrity(&db).unwrap().1, "a deleted row leaves a gap");
     }
 }

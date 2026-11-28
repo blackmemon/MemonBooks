@@ -23,6 +23,9 @@ pub struct Product {
     pub sale_price: Decimal,
     pub track_inventory: bool,
     pub is_active: bool,
+    /// The stock level at or below which the item is low.
+    pub reorder_level: Decimal,
+    pub wholesale_price: Decimal,
 }
 
 impl Product {
@@ -39,6 +42,8 @@ impl Product {
             sale_price: Decimal::ZERO,
             track_inventory: true,
             is_active: true,
+            reorder_level: Decimal::ZERO,
+            wholesale_price: Decimal::ZERO,
         }
     }
 }

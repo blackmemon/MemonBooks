@@ -1,8 +1,28 @@
+//! Type scale from the artifact design: base 14 px (`--fs-base`) and the
+//! `--fs-*` steps 10 / 11 / 12 / 13 / 14 / 16 / 18 / 24 / 30. Every size
+//! is scaled only by the user's Font Size setting; the window width does
+//! not change type (the artifact has one fixed scale).
+
 use super::font_scale::scaled;
 
 /// [`body`] at the base scale; the reference other sizes (a card's
 /// height) grow against.
 pub const BASE_BODY: f32 = 14.0;
+
+/// Icon glyph size in navigation rows and stat tiles (`.ic` is 18 px).
+pub fn icon() -> f32 {
+    scaled(18.0)
+}
+
+/// `--fs-20`: a card's headline figure (the bank card's net balance).
+pub fn figure() -> f32 {
+    scaled(20.0)
+}
+
+/// `.pxt`: the Point of Sale counter's title.
+pub fn counter_title() -> f32 {
+    scaled(26.0)
+}
 
 /// Smallest size in the scale.
 pub fn micro() -> f32 {
@@ -39,12 +59,12 @@ pub fn body() -> f32 {
 /// Text inside a detail-form input or dropdown: a step above [`body`]
 /// so the boxes are taller and easier to read.
 pub fn form_input() -> f32 {
-    body() + 2.0
+    body()
 }
 
 /// The largest text: a hero figure or a page's opening heading.
 pub fn display() -> f32 {
-    scaled(34.0)
+    scaled(30.0)
 }
 
 /// Native checkbox control dimension (not a text size).
@@ -57,7 +77,7 @@ pub fn checkbox_size() -> f32 {
 /// cell text, toolbar controls. Also what `headers::
 /// page_description_size()` independently already equals.
 pub fn label() -> f32 {
-    scaled(15.0)
+    scaled(14.0)
 }
 
 /// Slightly emphasized incidental text and small icon glyphs one step
@@ -73,21 +93,21 @@ pub fn emphasis() -> f32 {
 /// the open question above about whether this should just be
 /// `headers::section_heading_size()` instead.
 pub fn panel_title() -> f32 {
-    scaled(17.0)
+    scaled(16.0)
 }
 
 /// Sub-heading size for a titled block within a page -- report section
 /// titles ("Balance Sheet", "Profit & Loss"), a prominently-displayed
 /// generated value (the one-time-shown new user password).
 pub fn subtitle() -> f32 {
-    scaled(22.0)
+    scaled(18.0)
 }
 
 /// Standalone page title on views that render their own heading
 /// directly instead of going through `page_header::view` -- see the
 /// open question above about `headers::page_title_size()`.
 pub fn title() -> f32 {
-    scaled(28.0)
+    scaled(24.0)
 }
 
 /// A large, prominently-displayed numeric value -- today, only the
@@ -96,7 +116,7 @@ pub fn title() -> f32 {
 /// could reasonably diverge from it later -- kept as its own named
 /// getter rather than reusing `title` for an unrelated purpose.
 pub fn stat_value() -> f32 {
-    scaled(28.0)
+    scaled(24.0)
 }
 
 /// The sidebar's own bold app-name/brand text, next to its logo mark.
@@ -107,7 +127,7 @@ pub fn stat_value() -> f32 {
 /// `bold_text` helper rather than a direct `.size(N)` call site;
 /// caught while building Batch 13's regression guard.
 pub fn app_name() -> f32 {
-    scaled(17.0)
+    scaled(18.0)
 }
 
 /// The sidebar's bold user-name text in the profile card, one step
@@ -115,7 +135,7 @@ pub fn app_name() -> f32 {
 /// [`label`] (13.0). A genuinely new, previously undiscovered value --
 /// same missed-by-a-helper-function story as [`app_name`].
 pub fn profile_name() -> f32 {
-    scaled(13.5)
+    scaled(13.0)
 }
 
 #[cfg(test)]
@@ -138,25 +158,24 @@ mod tests {
             title(),
             display(),
         ];
-        assert!(scale.windows(2).all(|pair| pair[0] < pair[1]), "{scale:?}");
+        assert!(scale.windows(2).all(|pair| pair[0] <= pair[1]), "{scale:?}");
+        assert!(caption() < body() && body() < emphasis() && emphasis() < title());
     }
 
     #[test]
-    fn every_scaled_size_at_a_breakpoint_is_at_least_its_narrow_size() {
-        let widths = [640.0, 900.0, 1366.0, 1920.0];
-        let factors: Vec<f32> = widths
-            .iter()
-            .map(|w| font_scale::width_factor(*w))
-            .collect();
-        assert!(
-            factors.windows(2).all(|pair| pair[0] <= pair[1]),
-            "{factors:?}"
-        );
-        assert!(factors[0] < 1.0, "small windows are slightly smaller");
-        assert!(factors[2] > 1.0 && factors[3] > factors[2]);
-        for base in [caption(), body(), label(), title(), display()] {
-            let sized: Vec<f32> = factors.iter().map(|f| base * f).collect();
-            assert!(sized.windows(2).all(|pair| pair[0] <= pair[1]));
+    fn window_width_does_not_change_type() {
+        for width in [640.0, 900.0, 1366.0, 1920.0] {
+            assert_eq!(font_scale::width_factor(width), 1.0);
         }
+    }
+
+    #[test]
+    fn base_sizes_are_the_artifact_steps() {
+        let _guard = font_scale::TEST_LOCK.lock().unwrap();
+        font_scale::set(font_scale::FontScale::Medium);
+        assert_eq!(
+            [micro(), caption(), small(), body(), emphasis(), subtitle(), title(), display()],
+            [10.0, 12.0, 13.0, 14.0, 16.0, 18.0, 24.0, 30.0]
+        );
     }
 }

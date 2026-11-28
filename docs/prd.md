@@ -55,7 +55,7 @@ Typical real-world users (accountant, shop manager, cashier, HR officer) are inf
 * Rust only; iced only for the UI; SQLite embedded (`rusqlite` bundled).
 * Decimal money (`rust_decimal`).
 * Targets in the spec: Linux Flatpak, Microsoft Store (MSIX), macOS App Store. Only manifests exist ([architecture.md](architecture.md#11-binaries-and-packaging)).
-* Pragati Narrow (Latin only) and Lucide are the bundled fonts, so Urdu/Arabic text and the rupee glyph are unsupported for now ([design.md](design.md#11-known-limitations)).
+* Geist and Lucide are the bundled fonts, so Urdu/Arabic text and the rupee glyph are unsupported for now ([design.md](design.md#11-known-limitations)).
 * The folder structure is frozen (`PROJECT_SPEC.md` §2).
 
 ## 5. Feature inventory and status

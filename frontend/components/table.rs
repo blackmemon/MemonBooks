@@ -10,9 +10,11 @@ use crate::frontend::components::button as button_style;
 use crate::frontend::components::colors::Theme;
 use crate::frontend::components::{fonts, icons, shadows, spacing, typography};
 
-/// A compact read-only table: bold caption headers over a rule, the body
-/// rows, then an optional bold totals row. `widths` are the columns'
-/// fill portions; the columns listed in `right` are right-aligned.
+/// A compact read-only table (the artifact's plain `.tb`): muted caption
+/// headers over a rule, 40 px body rows split by hairlines, then an optional
+/// bold totals row on a tinted band. `widths` are the columns' fill
+/// portions; the columns listed in `right` are right-aligned (and their
+/// numbers get thousands separators).
 pub fn grid<'a, M: 'a>(
     theme: Theme,
     labels: &[&str],
@@ -21,12 +23,23 @@ pub fn grid<'a, M: 'a>(
     rows: Vec<Vec<String>>,
     totals: Option<Vec<String>>,
 ) -> Element<'a, M> {
-    let mut body = column![grid_header(theme, labels, widths, right)].spacing(spacing::SPACE_6);
-    for cells in rows {
+    let mut body = column![grid_header(theme, labels, widths, right)];
+    let count = rows.len();
+    for (i, cells) in rows.into_iter().enumerate() {
         body = body.push(grid_row(theme, cells, widths, right, false));
+        if i + 1 < count || totals.is_some() {
+            body = body.push(divider_line(theme));
+        }
     }
     if let Some(cells) = totals {
-        body = body.push(grid_row(theme, cells, widths, right, true));
+        body = body.push(
+            container(grid_row(theme, cells, widths, right, true))
+                .width(Length::Fill)
+                .style(move |_: &IcedTheme| container::Style {
+                    background: Some(Background::Color(hover_background(theme))),
+                    ..container::Style::default()
+                }),
+        );
     }
     body.into()
 }
@@ -57,7 +70,7 @@ fn grid_header<'a, M: 'a>(
         line = line.push(grid_cell(
             text(label.to_string())
                 .size(typography::caption())
-                .font(fonts::BOLD)
+                .font(fonts::MEDIUM)
                 .color(theme.neutral_front()),
             index,
             widths,
@@ -65,12 +78,11 @@ fn grid_header<'a, M: 'a>(
         ));
     }
     column![
-        line,
+        container(line).padding([spacing::SPACE_10, 0.0]),
         container(Space::with_height(Length::Fixed(spacing::SPACE_1)))
             .width(Length::Fill)
             .style(rule(theme)),
     ]
-    .spacing(spacing::SPACE_4)
     .into()
 }
 
@@ -83,6 +95,7 @@ fn grid_row<'a, M: 'a>(
 ) -> Element<'a, M> {
     let mut line = Row::new().spacing(spacing::SM).align_y(Alignment::Center);
     for (index, cell) in cells.into_iter().enumerate() {
+        let cell = if right.contains(&index) { crate::frontend::components::card_blocks::group_thousands(&cell) } else { cell };
         let mut label = text(cell)
             .size(typography::body())
             .color(theme.neutral_font());
@@ -91,7 +104,7 @@ fn grid_row<'a, M: 'a>(
         }
         line = line.push(grid_cell(label, index, widths, right));
     }
-    line.into()
+    container(line).padding([spacing::SPACE_10, 0.0]).into()
 }
 
 /// A clickable column label for a wide table's header row, followed by
@@ -106,8 +119,8 @@ pub fn sort_header<'a, M: Clone + 'a>(
     let mut cell = Row::new()
         .push(
             text(label)
-                .size(typography::label() + 1.0)
-                .font(fonts::BOLD)
+                .size(typography::caption())
+                .font(fonts::MEDIUM)
                 .color(theme.neutral_front()),
         )
         .spacing(spacing::SPACE_4)
@@ -131,6 +144,14 @@ pub fn sort_header<'a, M: Clone + 'a>(
         .into()
 }
 
+/// A 1 px `--bd` rule (full strength) -- under a table header.
+pub fn divider_line_full<'a, M: 'a>(theme: Theme) -> Element<'a, M> {
+    container(Space::with_height(Length::Fixed(spacing::SPACE_1)))
+        .width(Length::Fill)
+        .style(rule(theme))
+        .into()
+}
+
 /// The [`divider`] hairline itself, spanning the width.
 pub fn divider_line<'a, M: 'a>(theme: Theme) -> Element<'a, M> {
     container(Space::with_height(Length::Fixed(spacing::SPACE_1)))
@@ -147,18 +168,10 @@ pub fn rule(theme: Theme) -> impl Fn(&IcedTheme) -> container::Style {
     }
 }
 
-const fn rgb8(r: u8, g: u8, b: u8) -> Color {
-    Color {
-        r: r as f32 / 255.0,
-        g: g as f32 / 255.0,
-        b: b as f32 / 255.0,
-        a: 1.0,
-    }
-}
-
+/// `.card`: `--card` fill, `--bd` border, `--shd` shadow.
 pub fn card(theme: Theme, radius: f32) -> impl Fn(&IcedTheme) -> container::Style {
     move |_iced_theme: &IcedTheme| container::Style {
-        background: Some(Background::Color(theme.page_bg())),
+        background: Some(Background::Color(theme.surface())),
         border: Border {
             color: border_color(theme),
             width: 1.0,
@@ -169,46 +182,44 @@ pub fn card(theme: Theme, radius: f32) -> impl Fn(&IcedTheme) -> container::Styl
     }
 }
 
+/// `--bd`.
 pub fn border_color(theme: Theme) -> Color {
-    match theme {
-        Theme::Light => rgb8(0xD1, 0xD5, 0xDB),
-        Theme::Dark => theme.neutral_border(),
-    }
+    theme.neutral_border()
 }
 
+/// `.tb th`: the header sits on the card itself, divided by a rule.
 pub fn header_background(theme: Theme) -> Color {
-    match theme {
-        Theme::Light => rgb8(0xF8, 0xFA, 0xFC),
-        Theme::Dark => theme.surface_hover(),
+    theme.surface()
+}
+
+/// `.tb tbody tr:hover td`: `--mut` at 55 %.
+pub fn hover_background(theme: Theme) -> Color {
+    Color {
+        a: ROW_HOVER_ALPHA,
+        ..theme.neutral_bg()
     }
 }
 
-pub fn hover_background(theme: Theme) -> Color {
-    match theme {
-        Theme::Light => rgb8(0xF0, 0xF9, 0xFF),
-        Theme::Dark => theme.primary_tint(0.18),
-    }
-}
+/// Opacity of a hovered or selected row (`--mut` 55 %).
+const ROW_HOVER_ALPHA: f32 = 0.55;
+/// Opacity of the divider between rows (`--bd` 60 %).
+const DIVIDER_ALPHA: f32 = 0.6;
+/// Opacity of the scrollbar thumb at rest.
+const THUMB_ALPHA: f32 = 0.5;
 
 pub fn scrollbar_track(theme: Theme) -> Color {
-    match theme {
-        Theme::Light => rgb8(0xF8, 0xFA, 0xFC),
-        Theme::Dark => theme.surface_hover(),
-    }
+    theme.transparent()
 }
 
 pub fn scrollbar_thumb(theme: Theme) -> Color {
-    match theme {
-        Theme::Light => rgb8(0x56, 0xAE, 0xD7),
-        Theme::Dark => theme.primary_hover(),
+    Color {
+        a: THUMB_ALPHA,
+        ..theme.neutral_front()
     }
 }
 
 pub fn scrollbar_thumb_hover(theme: Theme) -> Color {
-    match theme {
-        Theme::Light => rgb8(0x2C, 0x8F, 0xBD),
-        Theme::Dark => theme.primary(),
-    }
+    theme.neutral_front()
 }
 
 /// `radius` must match the enclosing card's own corner radius (e.g.
@@ -264,10 +275,11 @@ pub fn row_with_selection(
     }
 }
 
+/// `.tb td` border: `--bd` at 60 %.
 pub fn divider_color(theme: Theme) -> Color {
-    match theme {
-        Theme::Light => rgb8(0xF0, 0xF2, 0xF5),
-        Theme::Dark => theme.neutral_bg(),
+    Color {
+        a: DIVIDER_ALPHA,
+        ..theme.neutral_border()
     }
 }
 
@@ -309,13 +321,13 @@ mod tests {
     }
 
     #[test]
-    fn light_table_palette_matches_the_reference_colors() {
-        assert_eq!(border_color(Theme::Light), rgb8(0xD1, 0xD5, 0xDB));
-        assert_eq!(header_background(Theme::Light), rgb8(0xF8, 0xFA, 0xFC));
-        assert_eq!(divider_color(Theme::Light), rgb8(0xF0, 0xF2, 0xF5));
-        assert_eq!(hover_background(Theme::Light), rgb8(0xF0, 0xF9, 0xFF));
-        assert_eq!(scrollbar_track(Theme::Light), rgb8(0xF8, 0xFA, 0xFC));
-        assert_eq!(scrollbar_thumb(Theme::Light), rgb8(0x56, 0xAE, 0xD7));
-        assert_eq!(scrollbar_thumb_hover(Theme::Light), rgb8(0x2C, 0x8F, 0xBD));
+    fn table_palette_follows_the_artifact_tokens() {
+        for theme in [Theme::Light, Theme::Dark] {
+            assert_eq!(border_color(theme), theme.neutral_border());
+            assert_eq!(header_background(theme), theme.surface());
+            assert_eq!(divider_color(theme).a, 0.6);
+            assert_eq!(hover_background(theme).a, 0.55);
+            assert_eq!(hover_background(theme).r, theme.neutral_bg().r);
+        }
     }
 }

@@ -160,7 +160,17 @@ pub const MIGRATIONS: &[Migration] = &[
             );
         ",
     },
+    Migration {
+        // 503: the artifact's per-account opening balance (`open`), in the
+        // account's normal direction. Reports still derive from postings.
+        version: 503,
+        name: "accounts_opening_balance",
+        sql: "ALTER TABLE accounts ADD COLUMN opening_balance TEXT NOT NULL DEFAULT '0';",
+    },
 ];
+
+/// Every account column `map_account` reads, in its order.
+const ACCOUNT_COLUMNS: &str = "id, company_id, account_code, account_name, account_type, parent_account, status, reference_code, description, create_timestamp, modified_timestamp, opening_balance";
 
 #[derive(Clone)]
 pub struct AccountingRepository {
@@ -178,8 +188,8 @@ impl AccountingRepository {
         account.validate()?;
         self.db.with_transaction(|tx| {
             tx.execute(
-                "INSERT INTO accounts (company_id, account_code, account_name, account_type, parent_account, status, reference_code, description, create_timestamp, modified_timestamp)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                "INSERT INTO accounts (company_id, account_code, account_name, account_type, parent_account, status, reference_code, description, create_timestamp, modified_timestamp, opening_balance)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     account.company_id,
                     account.account_code,
@@ -191,6 +201,7 @@ impl AccountingRepository {
                     account.description,
                     account.create_timestamp,
                     account.modified_timestamp,
+                    account.opening_balance.to_string(),
                 ],
             )?;
             let id = tx.last_insert_rowid();
@@ -205,8 +216,7 @@ impl AccountingRepository {
         self.db.with_connection(|conn| {
             let mut account = conn
                 .query_row(
-                    "SELECT id, company_id, account_code, account_name, account_type, parent_account, status, reference_code, description, create_timestamp, modified_timestamp
-                     FROM accounts WHERE id = ?1",
+                    &format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE id = ?1"),
                     params![id],
                     map_account,
                 )
@@ -225,8 +235,7 @@ impl AccountingRepository {
         self.db.with_connection(|conn| {
             let found = conn
                 .query_row(
-                    "SELECT id, company_id, account_code, account_name, account_type, parent_account, status, reference_code, description, create_timestamp, modified_timestamp
-                     FROM accounts WHERE company_id = ?1 AND account_code = ?2",
+                    &format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE company_id = ?1 AND account_code = ?2"),
                     params![company_id, account_code],
                     map_account,
                 )
@@ -243,10 +252,7 @@ impl AccountingRepository {
 
     pub fn list_accounts_for_company(&self, company_id: i64) -> AppResult<Vec<Account>> {
         self.db.with_connection(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT id, company_id, account_code, account_name, account_type, parent_account, status, reference_code, description, create_timestamp, modified_timestamp
-                 FROM accounts WHERE company_id = ?1 ORDER BY account_code",
-            )?;
+            let mut stmt = conn.prepare(&format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE company_id = ?1 ORDER BY account_code"))?;
             let rows = stmt.query_map(params![company_id], map_account)?;
             let mut accounts = rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)?;
             for account in &mut accounts {
@@ -268,8 +274,8 @@ impl AccountingRepository {
         self.db.with_transaction(|tx| {
             let modified_timestamp = chrono::Utc::now().timestamp();
             let affected = tx.execute(
-                "UPDATE accounts SET account_code = ?1, account_name = ?2, account_type = ?3, parent_account = ?4, status = ?5, description = ?6, modified_timestamp = ?7 WHERE id = ?8",
-                params![account.account_code, account.account_name, account.account_type.as_str(), account.parent_account, account.status, account.description, modified_timestamp, id],
+                "UPDATE accounts SET account_code = ?1, account_name = ?2, account_type = ?3, parent_account = ?4, status = ?5, description = ?6, modified_timestamp = ?7, opening_balance = ?9 WHERE id = ?8",
+                params![account.account_code, account.account_name, account.account_type.as_str(), account.parent_account, account.status, account.description, modified_timestamp, id, account.opening_balance.to_string()],
             )?;
             if affected == 0 {
                 return Err(AppError::NotFound(format!("account {id} not found")));
@@ -631,7 +637,7 @@ impl AccountingRepository {
 
         let postings: Vec<(Posting, Option<String>)> = self.db.with_connection(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT t.id, t.transaction_date, tl.debit, tl.credit, tl.description
+                "SELECT t.id, t.transaction_date, tl.debit, tl.credit, COALESCE(NULLIF(tl.description, ''), t.description)
                  FROM transaction_lines tl
                  JOIN transactions t ON t.id = tl.transaction_id
                  WHERE tl.account_id = ?1 AND t.status != 'draft' AND t.transaction_date <= ?2
@@ -654,9 +660,11 @@ impl AccountingRepository {
         })?;
 
         let bare_postings: Vec<Posting> = postings.iter().map(|(p, _)| *p).collect();
+        // The account's own opening balance (normal side) comes first, then
+        // whatever the caller brings forward.
         let balances = general_ledger::running_balances(
             account.normal_balance(),
-            opening_balance,
+            opening_balance + account.opening_balance,
             &bare_postings,
         );
 
@@ -710,15 +718,27 @@ impl AccountingRepository {
                 Ok(totals)
             })?;
 
+        // An account's opening balance sits on its normal side, so it counts
+        // as a debit for an asset or expense and as a credit for the rest;
+        // an account with an opening balance is listed even if nothing has
+        // been posted to it.
         let lines = accounts
             .into_iter()
             .filter_map(|account| {
-                let net = *net_movements.get(&account.id.unwrap())?;
+                let id = account.id.unwrap();
+                let moved = net_movements.get(&id).copied();
+                if moved.is_none() && account.opening_balance.is_zero() {
+                    return None;
+                }
+                let opening = match account.account_type.normal_balance() {
+                    crate::backend::accounting::accounting_rules::NormalBalance::Debit => account.opening_balance,
+                    crate::backend::accounting::accounting_rules::NormalBalance::Credit => -account.opening_balance,
+                };
                 Some(TrialBalanceLine::from_net_movement(
-                    account.id.unwrap(),
+                    id,
                     account.account_code,
                     account.account_name,
-                    net,
+                    opening + moved.unwrap_or(Decimal::ZERO),
                 ))
             })
             .collect();
@@ -933,6 +953,7 @@ fn map_account(row: &Row) -> rusqlite::Result<Account> {
         attachments: Vec::new(),
         create_timestamp: row.get(9)?,
         modified_timestamp: row.get(10)?,
+        opening_balance: row.get::<_, String>(11)?.parse().unwrap_or(rust_decimal::Decimal::ZERO),
     })
 }
 
@@ -1541,6 +1562,39 @@ mod tests {
             .unwrap();
         assert_eq!(ledger.len(), 1);
         assert_eq!(ledger[0].running_balance, rust_decimal_macros::dec!(600));
+    }
+
+    #[test]
+    fn opening_balances_flow_into_the_trial_balance_and_the_general_ledger() {
+        use rust_decimal_macros::dec;
+        let (repo, company_id, cash_id, capital_id) = repo_with_company_and_accounts();
+        // Cash opens with a debit of 500 and capital with a credit of 500.
+        for (id, opening) in [(cash_id, dec!(500)), (capital_id, dec!(500))] {
+            let mut account = repo.get_account(id).unwrap();
+            account.opening_balance = opening;
+            repo.update_account(&account).unwrap();
+        }
+        // Before anything is posted the opening balances alone are listed and balance.
+        let tb = repo.trial_balance_as_of(company_id, date(2026, 1, 1)).unwrap();
+        assert_eq!(tb.lines.len(), 2, "accounts with an opening balance are listed without postings");
+        assert_eq!((tb.total_debits(), tb.total_credits()), (dec!(500), dec!(500)));
+        assert!(tb.is_balanced());
+        // A posting adds to the opening, on the right side.
+        repo.post_transaction(
+            &Transaction::new(company_id, TransactionType::ManualJournal, date(2026, 1, 5))
+                .with_line(TransactionLine::debit(cash_id, dec!(200)))
+                .with_line(TransactionLine::credit(capital_id, dec!(200))),
+        )
+        .unwrap();
+        let tb = repo.trial_balance_as_of(company_id, date(2026, 1, 31)).unwrap();
+        let cash = tb.lines.iter().find(|l| l.account_id == cash_id).unwrap();
+        let capital = tb.lines.iter().find(|l| l.account_id == capital_id).unwrap();
+        assert_eq!((cash.debit, capital.credit), (dec!(700), dec!(700)));
+        assert!(tb.is_balanced(), "balanced openings keep the trial balance balanced");
+        // The ledger runs from the opening balance.
+        let ledger = repo.general_ledger_for_account(cash_id, dec!(0), date(2026, 1, 31)).unwrap();
+        assert_eq!(ledger.len(), 1);
+        assert_eq!(ledger[0].running_balance, dec!(700), "500 opening + 200 posted");
     }
 
     #[test]

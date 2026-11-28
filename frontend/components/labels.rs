@@ -66,11 +66,19 @@ pub fn muted<'a>(theme: Theme, value: impl text::IntoFragment<'a>, size: f32) ->
     text(value).size(size).color(theme.neutral_front())
 }
 
+/// `.lbl`: a form field's label -- 14 px medium in the default text colour.
+pub fn field_label<'a>(theme: Theme, value: impl text::IntoFragment<'a>) -> Text<'a> {
+    text(value)
+        .size(typography::body())
+        .font(fonts::MEDIUM)
+        .color(theme.neutral_font())
+}
+
 /// Bold dark text: page and panel titles, names.
 pub fn strong<'a>(theme: Theme, value: impl text::IntoFragment<'a>, size: f32) -> Text<'a> {
     text(value)
         .size(size)
-        .font(fonts::BOLD)
+        .font(fonts::SEMIBOLD)
         .color(theme.neutral_font())
 }
 
@@ -153,7 +161,7 @@ pub fn pair_row_with<'a, M: 'a>(
 
 /// Text drawn as a link (primary color); `--` when empty, in plain text.
 pub fn link<'a>(theme: Theme, value: impl text::IntoFragment<'a>) -> Text<'a> {
-    text(value).size(typography::body()).color(theme.primary())
+    text(value).size(typography::body()).color(theme.primary_ink())
 }
 
 /// `root / current`: the root is a link that sends `on_root`.
@@ -170,6 +178,35 @@ pub fn breadcrumb<'a, M: Clone + 'a>(
             .on_press(on_root),
         muted(theme, "/", typography::emphasis()),
         strong(theme, current, typography::emphasis()),
+    ]
+    .spacing(spacing::SPACE_6)
+    .align_y(iced::Alignment::Center)
+    .into()
+}
+
+/// `.crumb`: `Dashboard › Group › Page` in 12 px muted text; the first part
+/// is a link, the last is the current page in the foreground colour.
+pub fn crumb<'a, M: Clone + 'a>(
+    theme: Theme,
+    root: &'a str,
+    group: &'a str,
+    current: &'a str,
+    on_root: M,
+) -> Element<'a, M> {
+    let chevron = || {
+        crate::frontend::components::icons::icon(crate::frontend::components::icons::CHEVRON_RIGHT)
+            .size(typography::caption())
+            .color(theme.neutral_front())
+    };
+    iced::widget::row![
+        iced::widget::button(muted(theme, root, typography::caption()))
+            .padding(0)
+            .style(button_style::bare(theme))
+            .on_press(on_root),
+        chevron(),
+        muted(theme, group, typography::caption()),
+        chevron(),
+        text(current).size(typography::caption()).color(theme.text_primary()),
     ]
     .spacing(spacing::SPACE_6)
     .align_y(iced::Alignment::Center)
@@ -300,6 +337,13 @@ mod tests {
             let _: Element<'_, ()> = field(theme, "Net", strong(theme, "1", 12.0));
             let _: Element<'_, ()> =
                 entry(theme, "Net", amount(theme, "1", BadgeTone::Positive, 12.0));
+        }
+    }
+
+    #[test]
+    fn the_breadcrumb_builds_in_both_themes() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let _: Element<'_, ()> = crumb(theme, "Dashboard", "Contacts & Banking", "Customers", ());
         }
     }
 }

@@ -87,7 +87,7 @@ MemonBooks/
 │   ├── views/             screens: accounting, auth, dashboard, hr, inventory, pos, reports, sales, settings
 │   ├── i18n/              en/ur/ar stubs (one line each)
 │   └── resources/         SVG/PNG
-├── assets/fonts/          Pragati Narrow (Latin), Lucide
+├── assets/fonts/          Geist (Latin), Lucide
 ├── packaging/             linux/flatpak, macos, windows (no business logic)
 ├── tests/                 integration tests per domain + style_consistency + workflows.rs
 └── docs/                  this documentation, user guide, design reference images
@@ -137,7 +137,7 @@ sequenceDiagram
     M->>B: load_startup_user() – first active user
     M->>M: Ctx {db, company_id, current_user_id, export_dir, uploads_dir}
     M->>M: load theme_preference.txt (else OS theme), font_scale_preference.txt
-    M->>I: load fonts (Pragati Regular/Bold, Lucide) and run App
+    M->>I: load fonts (Geist Regular/Medium/SemiBold/Bold, Lucide) and run App
 ```
 
 Important: `load_startup_user` is documented in code as a *temporary development startup session* – the app opens directly as the first active user and the login screen is only shown after signing out / switching user. See [security.md](security.md).

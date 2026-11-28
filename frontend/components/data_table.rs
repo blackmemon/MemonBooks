@@ -3,13 +3,13 @@ use iced::widget::{
 };
 use iced::{Alignment, Background, Border, Element, Length, Theme as IcedTheme};
 
-use crate::frontend::components::badges::{tone_colors, BadgeTone};
+use crate::frontend::components::badges::{self, BadgeTone};
 use crate::frontend::components::button as button_style;
 use crate::frontend::components::checkbox as checkbox_style;
 use crate::frontend::components::colors::Theme;
 use crate::frontend::components::fonts;
 use crate::frontend::components::typography;
-use crate::frontend::components::{icons, spacing, states, table as table_style};
+use crate::frontend::components::{icons, panels, spacing, states, table as table_style};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortDirection {
@@ -22,6 +22,8 @@ pub struct ColumnDef<'a> {
     pub label: &'a str,
     pub width: Length,
     pub sort: SortDirection,
+    /// Right-aligned header and cells (`th.r` / `td.r`), for amounts.
+    pub right: bool,
 }
 
 impl<'a> ColumnDef<'a> {
@@ -30,7 +32,14 @@ impl<'a> ColumnDef<'a> {
             label,
             width,
             sort: SortDirection::None,
+            right: false,
         }
+    }
+
+    /// Right-aligns the column (amounts).
+    pub fn right(mut self) -> Self {
+        self.right = true;
+        self
     }
 
     pub fn sorted(mut self, sort: SortDirection) -> Self {
@@ -41,6 +50,10 @@ impl<'a> ColumnDef<'a> {
 
 pub enum Cell {
     Text(String),
+    /// Semibold text (the ID column of the master lists).
+    Strong(String),
+    /// An amount: red when negative.
+    Money { text: String, negative: bool },
     Date(String),
     Person { name: String, subtitle: String },
     Status { label: String, tone: BadgeTone },
@@ -50,6 +63,12 @@ pub enum Cell {
 impl Cell {
     pub fn text(value: impl Into<String>) -> Self {
         Cell::Text(value.into())
+    }
+    pub fn strong(value: impl Into<String>) -> Self {
+        Cell::Strong(value.into())
+    }
+    pub fn money(value: impl Into<String>, negative: bool) -> Self {
+        Cell::Money { text: value.into(), negative }
     }
     pub fn date(value: impl Into<String>) -> Self {
         Cell::Date(value.into())
@@ -110,8 +129,19 @@ impl Row {
     }
 }
 
+/// Under this window width a flat table scrolls sideways.
+const NARROW_WIDTH: f32 = 1180.0;
+/// Pixels per `FillPortion` unit when a flat table is narrow.
+const NARROW_UNIT: f32 = 44.0;
+const NARROW_FILL: f32 = 220.0;
+/// About how wide the portioned columns together are when narrow.
+const NARROW_TOTAL: f32 = 880.0;
 const PRIMARY_ACTION_WIDTH: f32 = 132.0;
+/// A flat table's trailing button (`rowBtns`: a small outlined "Edit").
+const FLAT_ACTION_WIDTH: f32 = 62.0;
 const TABLE_MAX_HEIGHT: f32 = 480.0;
+/// `.tb.dense td` height.
+const DENSE_ROW_HEIGHT: f32 = 40.0;
 
 /// `on_row_action(row_index)` fires from either the row itself or its
 /// trailing kebab (⋮) button -- callers decide what that opens; this is
@@ -177,6 +207,35 @@ pub fn view_with_column_visibility<'a, Message: Clone + 'a>(
     )
 }
 
+/// [`view_with_column_visibility`] drawn flat, for a list page's table card
+/// (`list_page::card`): no card of its own, no inner scrolling -- the page
+/// scrolls and the table is as tall as its rows.
+#[allow(clippy::too_many_arguments)]
+pub fn view_flat<'a, Message: Clone + 'a>(
+    theme: Theme,
+    columns: Vec<ColumnDef<'a>>,
+    visible_columns: &[bool],
+    rows: Vec<Row>,
+    selected: Option<Vec<bool>>,
+    on_row_select: impl Fn(usize, bool) -> Message + Clone + 'a,
+    on_select_all: impl Fn(bool) -> Message + 'a,
+    on_row_action: impl Fn(usize) -> Message + Clone + 'a,
+    on_primary_action: impl Fn(usize) -> Message + Clone + 'a,
+) -> Element<'a, Message> {
+    render(
+        theme,
+        columns,
+        visible_columns,
+        rows,
+        selected,
+        on_row_select,
+        on_select_all,
+        on_row_action,
+        on_primary_action,
+        true,
+    )
+}
+
 /// Renders a table with a fixed header and an independently scrolling
 /// body. This is the shared implementation used by [`view`] and
 /// [`view_with_column_visibility`].
@@ -192,13 +251,85 @@ pub fn view_with_frozen_header<'a, Message: Clone + 'a>(
     on_row_action: impl Fn(usize) -> Message + Clone + 'a,
     on_primary_action: impl Fn(usize) -> Message + Clone + 'a,
 ) -> Element<'a, Message> {
+    render(
+        theme,
+        columns,
+        visible_columns,
+        rows,
+        selected,
+        on_row_select,
+        on_select_all,
+        on_row_action,
+        on_primary_action,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render<'a, Message: Clone + 'a>(
+    theme: Theme,
+    columns: Vec<ColumnDef<'a>>,
+    visible_columns: &[bool],
+    rows: Vec<Row>,
+    selected: Option<Vec<bool>>,
+    on_row_select: impl Fn(usize, bool) -> Message + Clone + 'a,
+    on_select_all: impl Fn(bool) -> Message + 'a,
+    on_row_action: impl Fn(usize) -> Message + Clone + 'a,
+    on_primary_action: impl Fn(usize) -> Message + Clone + 'a,
+    flat: bool,
+) -> Element<'a, Message> {
+    // A flat list table keeps its columns' natural widths and scrolls
+    // sideways where the window is narrow (`.tw` is `overflow-x: auto`).
+    let narrow = flat && crate::frontend::components::font_scale::window_width() < NARROW_WIDTH;
+    let has_selection = selected.is_some();
+    let flat_slot = flat && rows.iter().any(|r| r.primary_action_label.is_some());
+    let portions: f32 = columns
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| visible_columns.get(*i).copied().unwrap_or(true))
+        .map(|(_, c)| if let Length::FillPortion(n) = c.width { f32::from(n) } else { 0.0 })
+        .sum();
+    // Wide enough for the longest values: at least `NARROW_UNIT` pixels a
+    // portion, and about `NARROW_TOTAL` pixels for the portioned columns.
+    let unit = if portions > 0.0 { (NARROW_TOTAL / portions).max(NARROW_UNIT) } else { NARROW_UNIT };
+    let columns: Vec<ColumnDef<'a>> = if narrow {
+        columns
+            .into_iter()
+            .map(|mut c| {
+                c.width = match c.width {
+                    Length::FillPortion(n) => Length::Fixed(f32::from(n) * unit),
+                    Length::Fill => Length::Fixed(NARROW_FILL),
+                    other => other,
+                };
+                c
+            })
+            .collect()
+    } else {
+        columns
+    };
+    let narrow_width = if narrow {
+        let visible: Vec<f32> = columns
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| visible_columns.get(*i).copied().unwrap_or(true))
+            .map(|(_, c)| if let Length::Fixed(w) = c.width { w } else { NARROW_FILL })
+            .collect();
+        2.0 * spacing::MD
+            + visible.iter().sum::<f32>()
+            + spacing::MD * visible.len().saturating_sub(1) as f32
+            + if has_selection { 24.0 + spacing::MD } else { 0.0 }
+            + if flat_slot { FLAT_ACTION_WIDTH + spacing::MD } else { 0.0 }
+    } else {
+        0.0
+    };
     let header_container = build_header(
         theme,
         &columns,
         visible_columns,
         &selected,
         on_select_all,
-        true,
+        !flat,
+        flat_slot,
     );
     let body = build_body(
         theme,
@@ -209,7 +340,10 @@ pub fn view_with_frozen_header<'a, Message: Clone + 'a>(
         on_row_select,
         on_row_action,
         on_primary_action,
-        true,
+        !flat,
+        flat_slot,
+        // `.tb.dense td`: a list page's rows are 40 px.
+        if flat { spacing::grown(DENSE_ROW_HEIGHT) } else { spacing::table_row_height() },
     );
     let header_divider = container(Space::with_height(Length::Fixed(1.0)))
         .width(Length::Fill)
@@ -218,6 +352,18 @@ pub fn view_with_frozen_header<'a, Message: Clone + 'a>(
             ..container::Style::default()
         });
 
+    if flat && narrow {
+        return scrollable(
+            column![header_container, header_divider, body].width(Length::Fixed(narrow_width)),
+        )
+        .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(6.0).scroller_width(6.0)))
+        .into();
+    }
+    if flat {
+        return column![header_container, header_divider, body]
+            .width(Length::Fill)
+            .into();
+    }
     let card = column![
         header_container,
         header_divider,
@@ -314,14 +460,15 @@ fn build_header<'a, Message: Clone + 'a>(
     selected: &Option<Vec<bool>>,
     on_select_all: impl Fn(bool) -> Message + 'a,
     bordered: bool,
+    flat_slot: bool,
 ) -> Element<'a, Message> {
     let is_visible = |index: usize| visible_columns.get(index).copied().unwrap_or(true);
     let mut header = row![]
         .spacing(spacing::MD)
         .padding(iced::Padding {
-            top: spacing::SM,
+            top: 0.0,
             right: spacing::MD,
-            bottom: spacing::SM,
+            bottom: 0.0,
             left: spacing::MD,
         })
         .align_y(Alignment::Center);
@@ -352,9 +499,9 @@ fn build_header<'a, Message: Clone + 'a>(
             SortDirection::None => None,
         };
         let mut label = row![text(column_def.label)
-            .size(typography::label() + 1.0)
+            .size(typography::caption())
             .color(theme.neutral_front())
-            .font(fonts::BOLD)]
+            .font(fonts::MEDIUM)]
         .spacing(spacing::SPACE_4)
         .align_y(Alignment::Center);
         if let Some(arrow) = arrow {
@@ -364,10 +511,24 @@ fn build_header<'a, Message: Clone + 'a>(
                     .color(theme.neutral_front()),
             );
         }
-        header = header.push(container(label).width(column_def.width));
+        header = header.push(
+            container(label)
+                .width(column_def.width)
+                .align_x(if column_def.right {
+                    iced::alignment::Horizontal::Right
+                } else {
+                    iced::alignment::Horizontal::Left
+                }),
+        );
     }
-    header = header.push(Space::with_width(Length::Fixed(PRIMARY_ACTION_WIDTH)));
-    header = header.push(Space::with_width(Length::Fixed(32.0)));
+    // A flat list table (artifact `.tb`) has neither column rules nor a
+    // trailing action slot: rows open on click.
+    if bordered {
+        header = header.push(Space::with_width(Length::Fixed(PRIMARY_ACTION_WIDTH)));
+        header = header.push(Space::with_width(Length::Fixed(32.0)));
+    } else if flat_slot {
+        header = header.push(Space::with_width(Length::Fixed(FLAT_ACTION_WIDTH)));
+    }
 
     // See the matching comment in `build_body`: a pushed `column_divider`
     // reports `Length::Fill` height so the grid line stretches to the
@@ -376,9 +537,13 @@ fn build_header<'a, Message: Clone + 'a>(
     // the scrollable body for vertical space in the enclosing column.
     header = header.height(Length::Shrink);
 
-    container(header)
-        .style(table_style::header_row(theme, states::RADIUS_LG - 1.0))
-        .into()
+    column![
+        container(header)
+            .center_y(Length::Fixed(spacing::grown(spacing::TABLE_HEADER_HEIGHT)))
+            .style(table_style::header_row(theme, states::RADIUS_LG - 1.0)),
+        table_style::divider_line_full(theme),
+    ]
+    .into()
 }
 
 /// A 1px vertical grid line dropped between two column cells in a
@@ -406,6 +571,8 @@ fn build_body<'a, Message: Clone + 'a>(
     on_row_action: impl Fn(usize) -> Message + Clone + 'a,
     on_primary_action: impl Fn(usize) -> Message + Clone + 'a,
     bordered: bool,
+    flat_slot: bool,
+    row_height: f32,
 ) -> Element<'a, Message> {
     let show_checkbox = selected.is_some();
     let is_visible = |index: usize| visible_columns.get(index).copied().unwrap_or(true);
@@ -415,7 +582,7 @@ fn build_body<'a, Message: Clone + 'a>(
         let highlighted = table_row.highlighted;
         let mut cells_row = row![]
             .spacing(spacing::MD)
-            .padding([spacing::SM, spacing::MD])
+            .padding([0.0, spacing::MD])
             .align_y(Alignment::Center);
         if show_checkbox {
             let is_checked = selected
@@ -445,34 +612,58 @@ fn build_body<'a, Message: Clone + 'a>(
                 cells_row = cells_row.push(column_divider(theme));
             }
             is_first_column = false;
-            cells_row = cells_row
-                .push(container(cell_view::<Message>(theme, cell)).width(column_def.width));
+            cells_row = cells_row.push(
+                container(cell_view::<Message>(theme, cell))
+                    .width(column_def.width)
+                    .align_x(if column_def.right {
+                        iced::alignment::Horizontal::Right
+                    } else {
+                        iced::alignment::Horizontal::Left
+                    }),
+            );
         }
-        let primary_action_slot: Element<'a, Message> = match table_row.primary_action_label {
-            Some(label) => button(text(label).size(typography::body()))
-                .style(button_style::outline_primary(theme))
-                .padding([spacing::SPACE_6, spacing::SPACE_14])
-                .on_press(on_primary_action(row_index))
-                .into(),
-            None => Space::with_width(Length::Shrink).into(),
-        };
-        cells_row = cells_row.push(
-            container(primary_action_slot)
-                .width(Length::Fixed(PRIMARY_ACTION_WIDTH))
-                .align_x(iced::alignment::Horizontal::Left),
-        );
-        cells_row = cells_row.push(
-            container(
-                button(
-                    icons::icon(icons::KEBAB)
-                        .size(typography::emphasis())
-                        .color(theme.neutral_front()),
+        if flat_slot {
+            let slot: Element<'a, Message> = match table_row.primary_action_label.clone() {
+                Some(label) => button(text(label).size(typography::caption()).font(fonts::MEDIUM))
+                    .style(button_style::outlined(theme, false))
+                    .padding([spacing::SPACE_8, spacing::SPACE_12])
+                    .on_press(on_primary_action(row_index))
+                    .into(),
+                None => Space::with_width(Length::Shrink).into(),
+            };
+            cells_row = cells_row.push(
+                container(slot)
+                    .width(Length::Fixed(FLAT_ACTION_WIDTH))
+                    .align_x(iced::alignment::Horizontal::Right),
+            );
+        }
+        if bordered {
+            let primary_action_slot: Element<'a, Message> = match table_row.primary_action_label {
+                Some(label) => button(text(label).size(typography::body()))
+                    .style(button_style::outline_primary(theme))
+                    .padding([spacing::SPACE_6, spacing::SPACE_14])
+                    .on_press(on_primary_action(row_index))
+                    .into(),
+                None => Space::with_width(Length::Shrink).into(),
+            };
+            cells_row = cells_row.push(
+                container(primary_action_slot)
+                    .width(Length::Fixed(PRIMARY_ACTION_WIDTH))
+                    .align_x(iced::alignment::Horizontal::Left),
+            );
+            cells_row = cells_row.push(
+                container(
+                    button(
+                        icons::icon(icons::KEBAB)
+                            .size(typography::emphasis())
+                            .color(theme.neutral_front()),
+                    )
+                    .style(button_style::plain(theme))
+                    .on_press(on_row_action(row_index)),
                 )
-                .style(button_style::plain(theme))
-                .on_press(on_row_action(row_index)),
-            )
-            .width(Length::Fixed(32.0)),
-        );
+                .width(Length::Fixed(32.0)),
+            );
+        }
 
         // `column_divider`'s `Length::Fill` height (needed so the grid
         // line stretches to the row's actual cross-axis size during
@@ -489,7 +680,10 @@ fn build_body<'a, Message: Clone + 'a>(
             .and_then(|selection| selection.get(row_index))
             .copied()
             .unwrap_or(false);
-        let interactive_row = button(cells_row)
+        let interactive_row = button(
+            container(cells_row).center_y(Length::Fixed(row_height)),
+        )
+        .padding(0)
             .style(table_style::row_with_selection(
                 theme,
                 highlighted,
@@ -519,11 +713,23 @@ fn build_body<'a, Message: Clone + 'a>(
     body.into()
 }
 
+/// `.pbt`: the progress rail is `--pri` at 14 %.
+const PROGRESS_TRACK_ALPHA: f32 = 0.14;
+
 fn cell_view<'a, Message: 'a>(theme: Theme, cell: Cell) -> Element<'a, Message> {
     match cell {
         Cell::Text(value) => text(value)
             .size(typography::label())
             .color(theme.text_primary())
+            .into(),
+        Cell::Strong(value) => text(value)
+            .size(typography::label())
+            .font(fonts::SEMIBOLD)
+            .color(theme.text_primary())
+            .into(),
+        Cell::Money { text: value, negative } => text(value)
+            .size(typography::label())
+            .color(if negative { theme.negative_front() } else { theme.text_primary() })
             .into(),
         Cell::Date(value) => text(value)
             .size(typography::label())
@@ -538,18 +744,18 @@ fn cell_view<'a, Message: 'a>(theme: Theme, cell: Cell) -> Element<'a, Message> 
                 .to_string();
             let avatar = container(
                 text(initial)
-                    .size(typography::body())
+                    .size(typography::caption())
                     .color(theme.accent_front())
-                    .font(fonts::BOLD),
+                    .font(fonts::SEMIBOLD),
             )
-            .width(Length::Fixed(spacing::grid_cell_size()))
-            .height(Length::Fixed(spacing::grid_cell_size()))
+            .width(Length::Fixed(spacing::AVATAR_SIZE))
+            .height(Length::Fixed(spacing::AVATAR_SIZE))
             .align_x(iced::alignment::Horizontal::Center)
             .align_y(iced::alignment::Vertical::Center)
             .style(move |_iced_theme: &IcedTheme| container::Style {
                 background: Some(Background::Color(theme.primary())),
                 border: Border {
-                    radius: states::RADIUS_SM.into(),
+                    radius: states::RADIUS_PILL.into(),
                     ..Border::default()
                 },
                 ..container::Style::default()
@@ -559,6 +765,7 @@ fn cell_view<'a, Message: 'a>(theme: Theme, cell: Cell) -> Element<'a, Message> 
                 column![
                     text(name)
                         .size(typography::label())
+                        .font(fonts::MEDIUM)
                         .color(theme.text_primary()),
                     text(subtitle)
                         .size(typography::caption())
@@ -570,37 +777,18 @@ fn cell_view<'a, Message: 'a>(theme: Theme, cell: Cell) -> Element<'a, Message> 
             .align_y(Alignment::Center)
             .into()
         }
-        Cell::Status { label, tone } => {
-            let (bg, front) = tone_colors(theme, tone);
-            container(
-                row![
-                    icons::icon(icons::STATUS_DOT)
-                        .size(typography::micro())
-                        .color(front),
-                    text(label).size(typography::body()).color(front)
-                ]
-                .spacing(spacing::SPACE_6)
-                .align_y(Alignment::Center),
-            )
-            .padding([spacing::XS, spacing::SPACE_10])
-            .style(move |_iced_theme: &IcedTheme| container::Style {
-                background: Some(Background::Color(bg)),
-                border: Border {
-                    radius: states::RADIUS_PILL.into(),
-                    ..Border::default()
-                },
-                ..container::Style::default()
-            })
-            .into()
-        }
+        Cell::Status { label, tone } => badges::status_pill_sm(theme, label, tone),
         Cell::Progress { fraction, label } => column![
             progress_bar(0.0..=1.0, fraction)
-                .height(Length::Fixed(6.0))
+                .height(Length::Fixed(spacing::PROGRESS_BAR_HEIGHT))
                 .style(
                     move |_iced_theme: &IcedTheme| iced::widget::progress_bar::Style {
-                        background: Background::Color(theme.neutral_bg()),
+                        background: Background::Color(theme.primary_tint(PROGRESS_TRACK_ALPHA)),
                         bar: Background::Color(theme.primary()),
-                        border: Border::default(),
+                        border: Border {
+                            radius: states::RADIUS_PILL.into(),
+                            ..Border::default()
+                        },
                     }
                 ),
             text(label)
@@ -617,7 +805,7 @@ pub fn columns_button<'a, Message: Clone + 'a>(
     theme: Theme,
     on_toggle: Message,
 ) -> Element<'a, Message> {
-    button(text("Columns").size(typography::label()).font(fonts::BOLD))
+    button(text("Columns").size(typography::label()).font(fonts::MEDIUM))
         .padding([spacing::SM, spacing::SPACE_14])
         .style(button_style::neutral(theme))
         .on_press(on_toggle)
@@ -658,7 +846,7 @@ pub fn columns_panel<'a, Message: Clone + 'a>(
                 .style(move |_iced_theme| container::Style {
                     border: Border {
                         width: states::STYLES_BORDER_WIDTH_ALPHA,
-                        color: theme.neutral_bg(),
+                        color: theme.neutral_border(),
                         radius: states::RADIUS_SM.into(),
                     },
                     ..container::Style::default()
@@ -671,7 +859,7 @@ pub fn columns_panel<'a, Message: Clone + 'a>(
         .width(Length::Fill)
         .style(button_style::secondary(theme))
         .on_press(on_reset);
-    column![
+    let panel = column![
         text("Select Columns to Display")
             .size(typography::panel_title())
             .color(theme.text_primary()),
@@ -682,7 +870,7 @@ pub fn columns_panel<'a, Message: Clone + 'a>(
                 let mut style = iced::widget::scrollable::default(iced_theme, status);
                 style.container.border = Border {
                     width: states::STYLES_BORDER_WIDTH_ALPHA,
-                    color: theme.neutral_bg(),
+                    color: theme.neutral_border(),
                     radius: states::RADIUS_SM.into(),
                 };
                 style
@@ -690,9 +878,20 @@ pub fn columns_panel<'a, Message: Clone + 'a>(
         reset,
     ]
     .spacing(spacing::MD)
-    .height(Length::Fill)
-    .into()
+    .height(Length::Fill);
+    // A fixed box: the panel sits inside pages that scroll, and a
+    // `Fill`-high child would trip `Scrollable`'s vertical-axis assertion.
+    container(panel)
+        .width(Length::Fixed(COLUMNS_PANEL_WIDTH))
+        .height(Length::Fixed(spacing::grown(COLUMNS_PANEL_HEIGHT)))
+        .padding(spacing::SPACE_16)
+        .style(panels::card(theme, states::RADIUS_LG))
+        .into()
 }
+
+/// The Columns panel's box.
+const COLUMNS_PANEL_WIDTH: f32 = 340.0;
+const COLUMNS_PANEL_HEIGHT: f32 = 420.0;
 
 #[cfg(test)]
 mod tests {

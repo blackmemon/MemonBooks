@@ -8,13 +8,14 @@ use chrono::{Datelike, NaiveDate, Utc};
 use iced::widget::{button, column, container, row, scrollable, text};
 use iced::{Element, Length};
 
+use crate::backend::reports::document_reports::ReportTable;
 use crate::backend::reports::{balance_sheet, profit_loss};
 use crate::backend::services::report_service::ReportService;
 use crate::database::exports::csv;
 use crate::frontend::components::button as button_style;
 use crate::frontend::components::colors::Theme;
+use crate::frontend::components::panels;
 use crate::frontend::components::spacing;
-use crate::frontend::components::typography;
 use crate::frontend::views::Ctx;
 
 #[derive(Debug, Clone, Default)]
@@ -135,6 +136,50 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx) {
     }
 }
 
+/// `1,234.50`-ready text of an amount (no currency).
+fn amount(value: rust_decimal::Decimal) -> String {
+    value.round_dp(2).normalize().to_string()
+}
+
+/// The Balance Sheet or Profit & Loss as the artifact's two-column table
+/// (section labels, `code · name` rows, totals); `None` for other names or
+/// before the reports have loaded.
+pub fn table(state: &State, name: &str) -> Option<ReportTable> {
+    let columns = vec!["Account", "Amount"];
+    let line = |code: &str, name: &str, value: rust_decimal::Decimal| vec![format!("{code} · {name}"), amount(value)];
+    let section = |label: &str| vec![label.to_string(), String::new()];
+    let total = |label: &str, value: rust_decimal::Decimal| vec![label.to_string(), amount(value)];
+    match name {
+        "Balance Sheet" => {
+            let b = state.balance_sheet.as_ref()?;
+            let mut rows = vec![section("ASSETS")];
+            rows.extend(b.assets.iter().map(|l| line(&l.account_code, &l.account_name, l.balance)));
+            rows.push(total("Total assets", b.total_assets()));
+            rows.push(section("LIABILITIES"));
+            rows.extend(b.liabilities.iter().map(|l| line(&l.account_code, &l.account_name, l.balance)));
+            rows.push(total("Total liabilities", b.total_liabilities()));
+            rows.push(section("EQUITY"));
+            rows.extend(b.equity.iter().map(|l| line(&l.account_code, &l.account_name, l.balance)));
+            rows.push(total("Current period profit", b.current_year_earnings));
+            rows.push(total("Total equity", b.total_equity()));
+            rows.push(total("Total liabilities and equity", b.total_liabilities() + b.total_equity()));
+            Some(ReportTable { title: "Balance Sheet".into(), columns, rows, totals: None })
+        }
+        "Profit & Loss" => {
+            let p = state.profit_and_loss.as_ref()?;
+            let mut rows = vec![section("REVENUE")];
+            rows.extend(p.revenue.iter().map(|l| vec![l.account_name.clone(), amount(l.amount)]));
+            rows.push(total("Total revenue", p.total_revenue()));
+            rows.push(section("EXPENSES"));
+            rows.extend(p.expenses.iter().map(|l| vec![l.account_name.clone(), amount(l.amount)]));
+            rows.push(total("Total expenses", p.total_expenses()));
+            rows.push(total("NET PROFIT", p.net_income()));
+            Some(ReportTable { title: "Profit & Loss".into(), columns, rows, totals: None })
+        }
+        _ => None,
+    }
+}
+
 pub fn view(state: &State, theme: Theme) -> Element<'_, Message> {
     if let Some(error) = &state.error {
         return container(
@@ -152,7 +197,6 @@ pub fn view(state: &State, theme: Theme) -> Element<'_, Message> {
     };
 
     let mut bs_column = column![
-        text("Balance Sheet").size(typography::subtitle()),
         text(format!("Total assets: {}", balance_sheet.total_assets())),
         text(format!(
             "Total liabilities: {}",
@@ -177,7 +221,6 @@ pub fn view(state: &State, theme: Theme) -> Element<'_, Message> {
     );
 
     let pl_column = column![
-        text("Profit & Loss (year to date)").size(typography::subtitle()),
         text(format!(
             "Total revenue: {}",
             profit_and_loss.total_revenue()
@@ -194,18 +237,37 @@ pub fn view(state: &State, theme: Theme) -> Element<'_, Message> {
     ]
     .spacing(spacing::SPACE_6);
 
-    let mut content = column![
-        text("Reports").size(typography::title()),
-        row![bs_column, pl_column].spacing(spacing::SPACE_40)
+    let mut content = column![row![
+        container(panels::section_card(
+            theme,
+            "Balance Sheet",
+            "Assets against liabilities and equity.",
+            bs_column.into()
+        ))
+        .width(Length::FillPortion(1)),
+        container(panels::section_card(
+            theme,
+            "Profit & Loss",
+            "Year to date.",
+            pl_column.into()
+        ))
+        .width(Length::FillPortion(1)),
     ]
-    .spacing(spacing::MD)
-    .padding(spacing::SPACE_20);
+    .spacing(spacing::SPACE_16)]
+    .spacing(spacing::MD);
 
     if let Some(export_message) = &state.export_message {
         content = content.push(text(export_message.clone()).color(theme.positive_front()));
     }
 
-    scrollable(container(content).width(Length::Fill)).into()
+    scrollable(container(panels::page(
+        theme,
+        "Reports",
+        "Financial statements from the posted ledger.",
+        content.into(),
+    ))
+    .width(Length::Fill))
+    .into()
 }
 
 #[cfg(test)]
@@ -383,5 +445,27 @@ mod tests {
         assert!(ctx.export_path("profit_and_loss.csv").exists());
 
         let _ = std::fs::remove_dir_all(&ctx.export_dir);
+    }
+
+    #[test]
+    fn the_reports_page_builds_in_both_themes() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let state = load(&ctx_with_a_profitable_year());
+            let _: Element<'_, Message> = view(&state, theme);
+        }
+    }
+
+    #[test]
+    fn the_two_statements_become_the_artifacts_tables() {
+        let ctx = ctx_with_a_profitable_year();
+        let state = load(&ctx);
+        let bs = table(&state, "Balance Sheet").unwrap();
+        assert_eq!(bs.columns, vec!["Account", "Amount"]);
+        assert_eq!(bs.rows[0][0], "ASSETS");
+        assert_eq!(bs.rows.last().unwrap()[0], "Total liabilities and equity");
+        let pl = table(&state, "Profit & Loss").unwrap();
+        assert_eq!(pl.rows.last().unwrap()[0], "NET PROFIT");
+        assert!(table(&state, "Trial Balance").is_none());
+        assert!(table(&State::default(), "Balance Sheet").is_none());
     }
 }

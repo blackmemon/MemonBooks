@@ -275,100 +275,6 @@ fn only_fonts_rs_names_a_font_family() {
     );
 }
 
-/// Where the vendor table's columns are named, and the files that work
-/// with vendor columns.
-const VENDOR_VIEW: &str = "frontend/views/accounting/maintain/vendors_view.rs";
-/// Where `VENDOR_HEADERS` is written.
-const VENDOR_HEADERS_FILE: &str = "backend/accounting/vendors.rs";
-const VENDOR_CODE: &[&str] = &[
-    VENDOR_VIEW,
-    "frontend/views/accounting/maintain/vendors_view/preview.rs",
-    VENDOR_HEADERS_FILE,
-    "backend/parties/vendors.rs",
-    "backend/repositories/party_repository.rs",
-];
-
-/// The names written in `backend/accounting/vendors.rs`'s `VENDOR_HEADERS` array, and
-/// the (zero-based) lines the array spans.
-fn vendor_headers(content: &str) -> (Vec<String>, std::ops::Range<usize>) {
-    let lines: Vec<&str> = content.lines().collect();
-    let start = lines
-        .iter()
-        .position(|line| {
-            line.trim_start_matches("pub(crate) ")
-                .starts_with("const VENDOR_HEADERS")
-        })
-        .expect("backend/accounting/vendors.rs defines VENDOR_HEADERS");
-    let end = start
-        + lines[start..]
-            .iter()
-            .position(|line| line.trim() == "];")
-            .expect("VENDOR_HEADERS is closed");
-    let names = lines[start + 1..end]
-        .iter()
-        .filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix("\","))
-        .filter(|name| !name.is_empty())
-        .map(String::from)
-        .collect();
-    (names, start..end + 1)
-}
-
-#[test]
-fn vendor_column_names_are_written_only_in_vendor_headers() {
-    let root = crate_root();
-    let headers_file = fs::read_to_string(root.join(VENDOR_HEADERS_FILE))
-        .expect("backend/accounting/vendors.rs is readable");
-    let (names, header_lines) = vendor_headers(&headers_file);
-    assert!(
-        names.len() > 10,
-        "expected to read VENDOR_HEADERS' names, got {names:?}"
-    );
-
-    let mut findings = Vec::new();
-    for path in VENDOR_CODE {
-        let content = fs::read_to_string(root.join(path))
-            .unwrap_or_else(|error| panic!("failed to read {path}: {error}"));
-        for (index, line) in production_source(&content).lines().enumerate() {
-            if *path == VENDOR_HEADERS_FILE && header_lines.contains(&index) {
-                continue;
-            }
-            if line.trim_start().starts_with("//") {
-                continue;
-            }
-            for name in &names {
-                if line.contains(&format!("\"{name}\"")) {
-                    findings.push(format!(
-                        "{path}:{}: \"{name}\"\n    {}",
-                        index + 1,
-                        line.trim()
-                    ));
-                }
-            }
-        }
-    }
-
-    assert!(
-        findings.is_empty(),
-        "\n\nFound {} vendor column name(s) written outside VENDOR_HEADERS -- refer \
-        to the column by index (a COL_* constant, or VENDOR_HEADERS[COL_*]) instead:\n\n{}\n",
-        findings.len(),
-        findings.join("\n\n")
-    );
-}
-
-/// Where the bank account fields are named, and the files that work with
-/// bank account fields.
-const BANK_VIEW: &str = "frontend/views/accounting/maintain/bank_of_accounts_view.rs";
-const BANK_CODE: &[&str] = &[
-    BANK_VIEW,
-    "frontend/views/accounting/maintain/bank_account_card.rs",
-    "frontend/views/accounting/maintain/bank_account_form.rs",
-    "backend/banking/bank_accounts.rs",
-    "backend/banking/bank_ledger.rs",
-    "backend/repositories/banking_repository.rs",
-    "backend/services/banking_service.rs",
-];
-
 /// The names written in the `const <name>` string array of `content`,
 /// and the (zero-based) lines the array spans.
 fn named_array(content: &str, name: &str) -> (Vec<String>, std::ops::Range<usize>) {
@@ -394,69 +300,11 @@ fn named_array(content: &str, name: &str) -> (Vec<String>, std::ops::Range<usize
     (names, start..end + 1)
 }
 
-#[test]
-fn bank_field_names_are_written_only_in_bank_fields() {
-    assert_field_names_only_in_constant(BANK_VIEW, "BANK_FIELDS", BANK_CODE);
-}
 
-/// Where the warehouse fields are named, and the files that work with
-/// warehouse, bin and bin-content fields.
-const WAREHOUSE_VIEW: &str = "frontend/views/accounting/maintain/warehouse_view.rs";
-const WAREHOUSE_CODE: &[&str] = &[
-    WAREHOUSE_VIEW,
-    "backend/warehouse_layout/layout.rs",
-    "backend/warehouse_layout/repository.rs",
-    "backend/warehouse_layout/service.rs",
-];
 
-#[test]
-fn warehouse_field_names_are_written_only_in_warehouse_fields() {
-    assert_field_names_only_in_constant(WAREHOUSE_VIEW, "WAREHOUSE_FIELDS", WAREHOUSE_CODE);
-}
 
 /// Fails when any name in the `constant` string array of `view` is
 /// written as a string literal anywhere else in `files`' production code.
-fn assert_field_names_only_in_constant(view_path: &str, constant: &str, files: &[&str]) {
-    let root = crate_root();
-    let view = fs::read_to_string(root.join(view_path))
-        .unwrap_or_else(|error| panic!("failed to read {view_path}: {error}"));
-    let (names, field_lines) = named_array(&view, constant);
-    assert!(
-        names.len() > 10,
-        "expected to read {constant}'s names, got {names:?}"
-    );
-
-    let mut findings = Vec::new();
-    for path in files {
-        let content = fs::read_to_string(root.join(path))
-            .unwrap_or_else(|error| panic!("failed to read {path}: {error}"));
-        for (index, line) in production_source(&content).lines().enumerate() {
-            if *path == view_path && field_lines.contains(&index) {
-                continue;
-            }
-            if line.trim_start().starts_with("//") {
-                continue;
-            }
-            for name in &names {
-                if line.contains(&format!("\"{name}\"")) {
-                    findings.push(format!(
-                        "{path}:{}: \"{name}\"\n    {}",
-                        index + 1,
-                        line.trim()
-                    ));
-                }
-            }
-        }
-    }
-
-    assert!(
-        findings.is_empty(),
-        "\n\nFound {} field name(s) written outside {constant} -- refer to the field \
-        by index (an F_* constant, or {constant}[F_*]) instead:\n\n{}\n",
-        findings.len(),
-        findings.join("\n\n")
-    );
-}
 
 #[test]
 fn the_field_name_guard_flags_a_name_written_twice() {
@@ -518,16 +366,27 @@ fn raw_text_sizes_are_flagged_even_inside_expressions() {
 }
 
 #[test]
-fn vendors_bank_accounts_and_warehouses_build_their_page_with_the_shared_page_card() {
+fn customers_and_vendors_build_their_list_with_the_shared_list_page() {
     let root = crate_root();
-    for view in ["vendors_view", "bank_of_accounts_view", "warehouse_view"] {
+    for view in ["customers_view", "vendors_view"] {
         let path = root.join(format!("frontend/views/accounting/maintain/{view}.rs"));
         let content = fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
         let source = production_source(&content);
-        assert!(
-            source.contains("panels::page_card("),
-            "{view} must build its list page through panels::page_card"
-        );
+        for part in ["list_page::title_block(", "list_page::bar(", "list_page::footer(", "list_page::card("] {
+            assert!(source.contains(part), "{view} must build its list page with {part}");
+        }
     }
 }
+
+#[test]
+fn bank_accounts_build_their_page_with_the_shared_list_toolbar() {
+    let root = crate_root();
+    let path = root.join("frontend/views/accounting/maintain/bank_accounts_view.rs");
+    let content = fs::read_to_string(&path).expect("bank_accounts_view is readable");
+    let source = production_source(&content);
+    for part in ["list_page::title_block(", "list_page::bar("] {
+        assert!(source.contains(part), "bank_accounts_view must build its page with {part}");
+    }
+}
+

@@ -37,12 +37,148 @@ pub fn page_card<'a, M: 'a>(
         .into()
 }
 
+/// `.ph`: a page's heading -- a 24 px bold title over a muted 14 px line --
+/// above `body`, with the page padding around both.
+pub fn page<'a, M: 'a>(
+    theme: Theme,
+    title: &'a str,
+    description: &'a str,
+    body: Element<'a, M>,
+) -> Element<'a, M> {
+    column![
+        column![
+            text(title)
+                .size(typography::title())
+                .font(fonts::BOLD)
+                .color(theme.text_primary()),
+            text(description)
+                .size(typography::label())
+                .color(theme.neutral_front()),
+        ]
+        .spacing(spacing::XS),
+        body,
+    ]
+    .spacing(spacing::LG)
+    .padding(spacing::HEADER_PADDING)
+    .width(Length::Fill)
+    .into()
+}
+
+/// `.card` with `.ch` / `.cb`: a 16 px semibold heading over a muted
+/// 12 px line, then `body`, all inside the card padding (20 px).
+pub fn section_card<'a, M: 'a>(
+    theme: Theme,
+    title: impl Into<String>,
+    description: impl Into<String>,
+    body: Element<'a, M>,
+) -> Element<'a, M> {
+    let description: String = description.into();
+    let mut heading = column![text(title.into())
+        .size(typography::panel_title())
+        .font(fonts::SEMIBOLD)
+        .color(theme.text_primary())]
+    .spacing(spacing::SPACE_2);
+    if !description.is_empty() {
+        heading = heading.push(
+            text(description)
+                .size(typography::caption())
+                .color(theme.neutral_front()),
+        );
+    }
+    container(column![heading, body].spacing(spacing::MD))
+        .padding(spacing::card_pad())
+        .width(Length::Fill)
+        .style(card(theme, states::RADIUS_LG))
+        .into()
+}
+
+/// [`section_card`] with a button at the right of the heading (the lines
+/// card's "Add Item").
+pub fn section_card_with_action<'a, M: 'a>(
+    theme: Theme,
+    title: impl Into<String>,
+    description: impl Into<String>,
+    action: Element<'a, M>,
+    body: Element<'a, M>,
+) -> Element<'a, M> {
+    let description: String = description.into();
+    let mut heading = column![text(title.into())
+        .size(typography::panel_title())
+        .font(fonts::SEMIBOLD)
+        .color(theme.text_primary())]
+    .spacing(spacing::SPACE_2);
+    if !description.is_empty() {
+        heading = heading.push(text(description).size(typography::caption()).color(theme.neutral_front()));
+    }
+    let head = row![heading, Space::with_width(Length::Fill), action].align_y(iced::Alignment::Start);
+    container(column![head, body].spacing(spacing::MD))
+        .padding(spacing::card_pad())
+        .width(Length::Fill)
+        .style(card(theme, states::RADIUS_LG))
+        .into()
+}
+
+/// Width of the centred sign-in card.
+const AUTH_CARD_WIDTH: f32 = 380.0;
+
+/// A centred `.card` for a full-screen step (sign in, change password,
+/// switch user): a 32 px logo mark, the 24 px title, a muted line, then
+/// `body`.
+pub fn auth_card<'a, M: 'a>(
+    theme: Theme,
+    title: &'a str,
+    description: &'a str,
+    body: Element<'a, M>,
+) -> Element<'a, M> {
+    let mark = container(
+        icons::icon(icons::LOGO_BOOK)
+            .size(typography::emphasis())
+            .color(theme.accent_front()),
+    )
+    .center_x(Length::Fixed(spacing::SIDEBAR_LOGO_SIZE))
+    .center_y(Length::Fixed(spacing::SIDEBAR_LOGO_SIZE))
+    .style(move |_iced_theme: &IcedTheme| container::Style {
+        background: Some(Background::Color(theme.primary())),
+        border: iced::Border {
+            radius: states::RADIUS_MD.into(),
+            ..iced::Border::default()
+        },
+        ..container::Style::default()
+    });
+    let card_body = column![
+        mark,
+        column![
+            text(title)
+                .size(typography::title())
+                .font(fonts::BOLD)
+                .color(theme.text_primary()),
+            text(description)
+                .size(typography::label())
+                .color(theme.neutral_front()),
+        ]
+        .spacing(spacing::XS),
+        body,
+    ]
+    .spacing(spacing::MD);
+    container(
+        container(card_body)
+            .padding(spacing::LG)
+            .width(Length::Fixed(AUTH_CARD_WIDTH))
+            .style(card(theme, states::RADIUS_LG)),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .center_x(Length::Fill)
+    .center_y(Length::Fill)
+    .into()
+}
+
 /// Padded flat card spanning the width -- a block inside a panel.
 pub fn padded<'a, M: 'a>(theme: Theme, content: impl Into<Element<'a, M>>) -> Element<'a, M> {
     container(content)
-        .padding(spacing::MD)
+        .padding(spacing::card_pad())
         .width(Length::Fill)
-        .style(flat_card(theme, states::RADIUS_MD))
+        .style(flat_card(theme, states::RADIUS_LG))
         .into()
 }
 
@@ -56,9 +192,9 @@ pub fn titled_card<'a, M: 'a>(
         theme,
         column![
             text(title)
-                .size(typography::emphasis())
-                .font(fonts::BOLD)
-                .color(theme.primary()),
+                .size(typography::panel_title())
+                .font(fonts::SEMIBOLD)
+                .color(theme.text_primary()),
             content.into(),
         ]
         .spacing(spacing::SPACE_10),
@@ -68,7 +204,7 @@ pub fn titled_card<'a, M: 'a>(
 /// A side panel's own card: padded, filling the space it is given.
 pub fn side<'a, M: 'a>(theme: Theme, content: impl Into<Element<'a, M>>) -> Element<'a, M> {
     container(content)
-        .padding(spacing::MD)
+        .padding(spacing::card_pad())
         .width(Length::Fill)
         .height(Length::Fill)
         .style(flat_card(theme, states::RADIUS_LG))
@@ -77,7 +213,7 @@ pub fn side<'a, M: 'a>(theme: Theme, content: impl Into<Element<'a, M>>) -> Elem
 
 pub fn card(theme: Theme, radius: f32) -> impl Fn(&IcedTheme) -> container::Style {
     move |_iced_theme: &IcedTheme| container::Style {
-        background: Some(Background::Color(theme.page_bg())),
+        background: Some(Background::Color(theme.surface())),
         border: borders::card(theme, radius),
         shadow: shadows::card(theme),
         ..container::Style::default()
@@ -88,7 +224,7 @@ pub fn card(theme: Theme, radius: f32) -> impl Fn(&IcedTheme) -> container::Styl
 /// ancestor (e.g. the profile card at the bottom of the sidebar).
 pub fn flat_card(theme: Theme, radius: f32) -> impl Fn(&IcedTheme) -> container::Style {
     move |_iced_theme: &IcedTheme| container::Style {
-        background: Some(Background::Color(theme.page_bg())),
+        background: Some(Background::Color(theme.surface())),
         border: borders::card(theme, radius),
         ..container::Style::default()
     }
@@ -194,7 +330,7 @@ pub fn empty_state<'a, M: 'a>(
             .color(theme.neutral_front()),
         text(message)
             .size(typography::panel_title())
-            .font(fonts::BOLD)
+            .font(fonts::SEMIBOLD)
             .color(theme.neutral_font()),
     ]
     .spacing(spacing::SPACE_10)
@@ -456,6 +592,28 @@ mod tests {
                 Some("hint"),
                 None,
             );
+        }
+    }
+
+    #[test]
+    fn the_page_section_and_auth_cards_build_in_both_themes() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let _: Element<'_, ()> = page(theme, "Title", "Description", text("body").into());
+            let _: Element<'_, ()> = section_card(theme, "Heading", "", text("body").into());
+            let _: Element<'_, ()> =
+                section_card(theme, "Heading", "A muted line", text("body").into());
+            let _: Element<'_, ()> = auth_card(theme, "Sign in", "Welcome", text("body").into());
+        }
+    }
+
+    #[test]
+    fn a_card_is_the_card_surface_with_a_border_and_shadow() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let style = card(theme, states::RADIUS_LG)(&IcedTheme::Light);
+            assert_eq!(style.background, Some(Background::Color(theme.surface())));
+            assert_eq!(style.border.radius.top_left, 14.0);
+            assert_eq!(style.border.color, theme.neutral_border());
+            assert_eq!(style.shadow, shadows::card(theme));
         }
     }
 }

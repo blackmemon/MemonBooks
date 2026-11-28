@@ -20,6 +20,8 @@ pub const CHEVRON_LEFT: &str = "\u{e072}";
 /// Dropdown/expandable indicator -- today, the sidebar profile card.
 pub const CARET_DOWN: &str = "\u{e071}";
 /// Theme toggle, shown while dark mode is active (a click switches to light).
+/// Lucide `palette`: the top bar's customize button.
+pub const PALETTE: &str = "\u{e1dc}";
 pub const SUN: &str = "\u{e17b}";
 /// Theme toggle, shown while light mode is active (a click switches to dark).
 pub const MOON: &str = "\u{e121}";
@@ -78,6 +80,13 @@ pub const ARCHIVE: &str = "\u{e045}";
 /// A warehouse building.
 pub const WAREHOUSE: &str = "\u{e3e9}";
 /// A package -- stock held somewhere.
+/// Plain text characters (not in the icon font) the views print between words.
+pub const MIDDLE_DOT: &str = "\u{b7}";
+pub const EN_DASH: &str = "\u{2013}";
+pub const MINUS_SIGN: &str = "\u{2212}";
+pub const TIMES: &str = "\u{d7}";
+pub const BALLOT_X: &str = "\u{2715}";
+pub const RAQUO: &str = "\u{203a}";
 pub const PACKAGE: &str = "\u{e12c}";
 /// A grid of squares -- a layout or bin map.
 pub const LAYOUT_GRID: &str = "\u{e104}";
@@ -121,6 +130,10 @@ pub const USER: &str = "\u{e46c}";
 pub const LOGOUT: &str = "\u{e111}";
 /// Sidebar collapse / expand (double chevrons).
 pub const CHEVRONS_LEFT: &str = "\u{e076}";
+/// Notifications bell in the top bar.
+pub const BELL: &str = "\u{e05d}";
+/// Hamburger that opens the navigation on a narrow window.
+pub const MENU: &str = "\u{e118}";
 pub const CHEVRONS_RIGHT: &str = "\u{e077}";
 /// Vendor preview tabs and activity-timeline markers.
 pub const TAB_OVERVIEW: &str = "\u{e104}";
@@ -133,15 +146,41 @@ pub const ACTIVITY_PAYMENT: &str = "\u{e203}";
 pub const ACTIVITY_DEBIT_NOTE: &str = "\u{e3d6}";
 pub const ACTIVITY_REVERSAL: &str = "\u{e14c}";
 
+/// Drawer and preview glyphs (Lucide `arrow-down`, `arrow-up`, `dollar-sign`,
+/// `arrow-up-right`, `calendar`, `file`, `copy`, `map-pin`).
+pub const ARROW_DOWN: &str = "\u{e046}";
+pub const ARROW_UP: &str = "\u{e04e}";
+pub const DOLLAR: &str = "\u{e0b5}";
+pub const EXPAND: &str = "\u{e051}";
+pub const CALENDAR: &str = "\u{e067}";
+pub const FILE_PLAIN: &str = "\u{e0c4}";
+pub const COPY: &str = "\u{e0a2}";
+pub const MAP_PIN: &str = "\u{e114}";
+pub const FOLDER: &str = "\u{e0dc}";
+pub const HEART: &str = "\u{e0f5}";
+pub const SHOPPING_BAG: &str = "\u{e15e}";
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const ALL: &[(&str, &str)] = &[
+        ("ARROW_DOWN", ARROW_DOWN),
+        ("ARROW_UP", ARROW_UP),
+        ("DOLLAR", DOLLAR),
+        ("EXPAND", EXPAND),
+        ("CALENDAR", CALENDAR),
+        ("FILE_PLAIN", FILE_PLAIN),
+        ("COPY", COPY),
+        ("MAP_PIN", MAP_PIN),
+        ("FOLDER", FOLDER),
+        ("HEART", HEART),
+        ("SHOPPING_BAG", SHOPPING_BAG),
         ("CHEVRON_RIGHT", CHEVRON_RIGHT),
         ("CHEVRON_LEFT", CHEVRON_LEFT),
         ("CARET_DOWN", CARET_DOWN),
         ("SUN", SUN),
+        ("PALETTE", PALETTE),
         ("MOON", MOON),
         ("SORT_ASCENDING", SORT_ASCENDING),
         ("SORT_DESCENDING", SORT_DESCENDING),
@@ -207,6 +246,8 @@ mod tests {
         ("NAV_PAYROLL", NAV_PAYROLL),
         ("NAV_EXPENSE_CLAIMS", NAV_EXPENSE_CLAIMS),
         ("NAV_ADVANCED_MASTERS", NAV_ADVANCED_MASTERS),
+        ("BELL", BELL),
+        ("MENU", MENU),
         ("LOGO_BOOK", LOGO_BOOK),
         ("USER", USER),
         ("LOGOUT", LOGOUT),

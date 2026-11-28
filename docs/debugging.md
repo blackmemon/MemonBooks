@@ -125,10 +125,34 @@ Windows has no equivalent override in the code; back up and move the data direct
 | Text too small/large | Settings → Font Size (Small … Extra Large) multiplies with a window-width factor ([design.md](design.md#3-type-scale)). Delete `font_scale_preference.txt` to reset. |
 | Wrong theme at start | Saved choice wins over OS detection. Delete `theme_preference.txt` to fall back to OS detection (done once at launch). |
 | Missing icon (box glyph) | Use a constant from `icons.rs`; never a raw glyph. Check the code point exists in `lucide.ttf` (the icons unit test does). |
-| Urdu/Arabic text or `₹`/`₨` shows boxes | Not supported by the bundled Pragati Narrow subset ([design.md](design.md#11-known-limitations)). |
+| Urdu/Arabic text or `₹`/`₨` shows boxes | Not supported by the bundled Geist fonts ([design.md](design.md#11-known-limitations)). |
 | Window does not appear / GPU errors | iced uses wgpu. Check that Vulkan/OpenGL drivers are installed; on Wayland-only or X11-only setups make sure the matching libraries are present. Try launching from a terminal to read the error. |
 | File dialog does not open on Linux | GTK3 must be installed at runtime; in a Flatpak the portal permissions may be needed (not tested). |
 | An action does nothing | Look for the inline `error`/`message` text in the page, then the log file. |
+
+### Visual comparison with the design artifact
+
+Two tools render the same screens so they can be compared side by side.
+
+**The artifact** (headless Chromium via Playwright):
+
+```bash
+cd tools/artifact-render && npm install      # once; set CHROME=/path/to/chrome to use a browser you already have
+node render.js /tmp/art /tmp/art-jobs.txt
+```
+
+Each line of the jobs file is `name|dark or light|layout|WxH|collapsed 0/1|sidebar label[|click:Text][|aria:Label]`, where layout is `default`, `compact`, `mini`, `float`, `top` or `hyb`, for example `a_cust|dark|default|1440x900|0|Customers`.
+
+Narrow viewports: add `|frame:900x1100` (tablet) or `|frame:390x844` (phone) to a job. The tool resizes the artifact's own iframe, so its `@media` rules apply, and opens the menu drawer before clicking the sidebar label (viewport field stays `1440x1100`). Example: `m390_items|dark|default|1440x1100|0|Items|frame:390x844`. The page also holds fixed 820 px and 390 px frames; the option above is the same state at any width.
+
+**The app** (cargo feature `screenshot`, not part of a normal build):
+
+```bash
+XDG_DATA_HOME=/tmp/mbdata cargo run --bin seed_demo_data
+XDG_DATA_HOME=/tmp/mbdata MB_SHOT=/tmp/app MB_JOBS=/tmp/app-jobs.txt cargo run --features screenshot --bin memonbooks
+```
+
+Jobs are `name|dark or light|layout|WxH|collapsed 0/1|navigation label[|script...]`, where a script is `setup:N`, `settings:N`, `hrg:GROUP:PAGE`, `report:GROUP:REPORT`, `whtab:N`, `palette`, `notif`, `user` or `mobilenav`. The app opens a window, visits each job and writes `<name>.png`, then exits. Progress and remaining differences are tracked in [redesign-progress.md](redesign-progress.md).
 
 ## 8. Accounting problems
 

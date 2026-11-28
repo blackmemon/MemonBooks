@@ -1,8 +1,8 @@
 //! The login screen: username + password, then a TOTP code if the
 //! account has 2FA enabled (Development Order step 4's two-step flow).
 
-use iced::widget::{button, column, container, text, text_input};
-use iced::{Element, Length};
+use iced::widget::{button, column, text, text_input};
+use iced::Element;
 
 use crate::backend::core::auth::authentication::AuthOutcome;
 use crate::backend::core::users::User;
@@ -10,6 +10,7 @@ use crate::backend::services::auth_service::AuthService;
 use crate::frontend::components::button as button_style;
 use crate::frontend::components::colors::Theme;
 use crate::frontend::components::inputs;
+use crate::frontend::components::{panels};
 use crate::frontend::components::spacing;
 use crate::frontend::components::typography;
 use crate::frontend::views::Ctx;
@@ -120,10 +121,6 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx) -> Event {
 }
 
 pub fn view(state: &State, theme: Theme) -> Element<'_, Message> {
-    let title = text("MemonBooks")
-        .size(typography::title())
-        .color(theme.primary());
-
     let form: Element<'_, Message> = if state.forgot_password {
         if state.reset_request_submitted {
             column![
@@ -185,16 +182,12 @@ pub fn view(state: &State, theme: Theme) -> Element<'_, Message> {
         None => text("").into(),
     };
 
-    container(
-        column![title, form, error]
-            .spacing(spacing::SPACE_20)
-            .max_width(320),
+    panels::auth_card(
+        theme,
+        "MemonBooks",
+        "Sign in to your books.",
+        column![form, error].spacing(spacing::SPACE_16).into(),
     )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .center_x(Length::Fill)
-    .center_y(Length::Fill)
-    .into()
 }
 
 #[cfg(test)]
@@ -429,5 +422,17 @@ mod tests {
         // used to probe which usernames exist.
         assert!(state.reset_request_submitted);
         assert!(state.error.is_none());
+    }
+
+    #[test]
+    fn the_sign_in_card_builds_in_both_themes_for_every_step() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let mut state = State::default();
+            let _: Element<'_, Message> = view(&state, theme);
+            state.forgot_password = true;
+            let _: Element<'_, Message> = view(&state, theme);
+            state.reset_request_submitted = true;
+            let _: Element<'_, Message> = view(&state, theme);
+        }
     }
 }

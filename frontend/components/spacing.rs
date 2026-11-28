@@ -31,12 +31,14 @@ pub const LG: f32 = 24.0;
 pub const XL: f32 = 32.0;
 
 pub const SPACE_2: f32 = 2.0;
+pub const SPACE_3: f32 = 3.0;
 pub const SPACE_4: f32 = 4.0;
 pub const SPACE_6: f32 = 6.0;
 pub const SPACE_8: f32 = 8.0;
 pub const SPACE_10: f32 = 10.0;
 pub const SPACE_12: f32 = 12.0;
 pub const SPACE_14: f32 = 14.0;
+pub const SPACE_16: f32 = 16.0;
 pub const SPACE_18: f32 = 18.0;
 pub const SPACE_24: f32 = 24.0;
 pub const SPACE_30: f32 = 30.0;
@@ -51,15 +53,26 @@ pub const FIELD_LABEL_WIDTH_130: f32 = 130.0;
 pub const FIELD_LABEL_WIDTH_160: f32 = 160.0;
 pub const TAB_UNDERLINE_HEIGHT: f32 = 2.0;
 pub const SEARCH_ICON_INSET: f32 = 36.0;
-pub const TABLE_ROW_HEIGHT: f32 = 52.0;
-pub const AVATAR_SIZE: f32 = 36.0;
+/// `--rowh`: table row height.
+pub const TABLE_ROW_HEIGHT: f32 = 65.0;
+/// Table header row height (`.tb th`).
+pub const TABLE_HEADER_HEIGHT: f32 = 36.0;
+/// Control height of buttons, inputs and the search box (`.btn`, `.inp`).
+pub const CONTROL_HEIGHT: f32 = 36.0;
+/// Small button height (`.btn.sm`).
+pub const CONTROL_HEIGHT_SM: f32 = 32.0;
+/// Top bar height (`.hd`) and sidebar header height (`.sbh`).
+pub const TOP_BAR_HEIGHT: f32 = 64.0;
+/// Card inner padding (`--pad`).
+pub const CARD_PAD: f32 = 20.0;
+pub const AVATAR_SIZE: f32 = 32.0;
 pub const CHECKBOX_COLUMN_WIDTH: f32 = 32.0;
 pub const ACTION_COLUMN_WIDTH: f32 = 48.0;
 /// The select-box column of a wide table, the box plus its gutter.
 pub const SELECT_COLUMN_WIDTH: f32 = 44.0;
 /// Height of a multi-line text input (e.g. a Description editor).
 pub const TEXT_AREA_HEIGHT: f32 = 96.0;
-pub const SEARCH_WIDTH: f32 = 260.0;
+pub const SEARCH_WIDTH: f32 = 288.0;
 pub const SCROLLBAR_WIDTH: f32 = 8.0;
 pub const HEADER_PADDING: Padding = Padding {
     top: LG,
@@ -103,7 +116,7 @@ pub fn layout_class(width: f32) -> LayoutClass {
 /// Side panel next to a table: never narrower than `PANEL_MIN_WIDTH` (so
 /// inputs never clip), one third of the page when wide, and
 /// `PANEL_MEDIUM_SHARE` of it when medium.
-pub const PANEL_MIN_WIDTH: f32 = 420.0;
+pub const PANEL_MIN_WIDTH: f32 = 360.0;
 pub const PANEL_WIDE_SHARE: f32 = 1.0 / 3.0;
 pub const PANEL_MEDIUM_SHARE: f32 = 0.45;
 /// A panel at least this wide lays its fields out in two columns.
@@ -113,7 +126,7 @@ pub const BUTTON_MIN_WIDTH: f32 = 72.0;
 /// Narrowest the header search box is allowed to shrink to.
 pub const SEARCH_MIN_WIDTH: f32 = 140.0;
 /// Side of the tinted icon square leading a card or list row.
-pub const ICON_BOX_SIZE: f32 = 44.0;
+pub const ICON_BOX_SIZE: f32 = 40.0;
 
 /// Side of one numbered cell in a layout grid.
 pub const GRID_CELL_SIZE: f32 = 28.0;
@@ -156,12 +169,18 @@ pub fn grown(base: f32) -> f32 {
 
 /// Sidebar widths at the base type scale, margin included; see
 /// [`sidebar_width`] for the scaled value the layout uses.
-pub const SIDEBAR_WIDTH: f32 = 252.0;
-pub const SIDEBAR_COLLAPSED_WIDTH: f32 = 76.0;
+pub const SIDEBAR_WIDTH: f32 = 260.0;
+pub const SIDEBAR_COLLAPSED_WIDTH: f32 = 68.0;
+/// `lay-compact`: the rail with labels under the icons.
+pub const SIDEBAR_COMPACT_WIDTH: f32 = 88.0;
+/// Margin around a floating sidebar (`lay-float`).
+pub const SIDEBAR_FLOAT_MARGIN: f32 = 12.0;
 /// Corner radius of the black sidebar panel.
-pub const SIDEBAR_RADIUS: f32 = 22.0;
+pub const SIDEBAR_RADIUS: f32 = 0.0;
 /// Width of the icon slot in a sidebar row, so labels line up.
-pub const SIDEBAR_ICON_SLOT: f32 = 22.0;
+pub const SIDEBAR_ICON_SLOT: f32 = 20.0;
+/// Side of the logo mark in the sidebar header (`.logo`).
+pub const SIDEBAR_LOGO_SIZE: f32 = 32.0;
 
 /// Sidebar width grown with the type scale so labels never clip.
 pub fn sidebar_width(collapsed: bool) -> f32 {
@@ -252,7 +271,22 @@ pub fn page_button_width() -> f32 {
 }
 
 pub fn table_row_height() -> f32 {
-    grown(TABLE_ROW_HEIGHT)
+    grown(crate::frontend::components::appearance::density().row_height())
+}
+
+/// `--pad`: card padding at the chosen density.
+/// The page's side and top gutter: 24 px, or 16 px where the sidebar is a
+/// drawer (`.ct` under 1024 px).
+pub fn page_gutter() -> f32 {
+    if crate::frontend::components::font_scale::window_width() < 1024.0 {
+        SPACE_16
+    } else {
+        SPACE_24
+    }
+}
+
+pub fn card_pad() -> f32 {
+    crate::frontend::components::appearance::density().pad()
 }
 
 /// Cards per line of a card grid: three when wide, two when medium, one
@@ -339,7 +373,7 @@ mod tests {
         assert_eq!(wide.content, Some(980.0));
 
         let medium = panel_split(900.0, true, SPACE_20);
-        assert_eq!(medium.panel, Some(PANEL_MIN_WIDTH));
+        assert_eq!(medium.panel, Some((900.0_f32 * PANEL_MEDIUM_SHARE).max(PANEL_MIN_WIDTH)));
 
         let narrow = panel_split(600.0, true, SPACE_20);
         assert_eq!(narrow.content, None);

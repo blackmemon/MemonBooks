@@ -11,7 +11,7 @@ Related documents: [README](../README.md) · [PRD](prd.md) · [Architecture](arc
 3. [Type scale](#3-type-scale)
 4. [Spacing, radii and responsive breakpoints](#4-spacing-radii-and-responsive-breakpoints)
 5. [Colours](#5-colours)
-6. [Palette vs code](#6-palette-vs-code)
+6. [Components](#6-components)
 7. [Layout patterns](#7-layout-patterns)
 8. [Component catalogue](#8-component-catalogue)
 9. [Accessibility](#9-accessibility)
@@ -42,217 +42,100 @@ These rules are enforced partly by review and partly by the regression test `tes
 
 ## 2. Fonts and icons
 
+The source of truth for every value below is the artifact design in `docs/artifact-design/Memonbooks.html` (its `THEME TOKENS` block). Nothing from the earlier design remains.
+
 | Asset | File | Licence | Rust constant |
 |-------|------|---------|---------------|
-| Pragati Narrow Regular (Latin subset) | `assets/fonts/pragati-narrow/static/pragati-narrow-latin-400-normal.ttf` | SIL OFL 1.1 (`assets/fonts/pragati-narrow/LICENSE`) | `fonts::DEFAULT`, bytes `REGULAR_TTF` |
-| Pragati Narrow Bold (Latin subset) | `.../pragati-narrow-latin-700-normal.ttf` | SIL OFL 1.1 | `fonts::BOLD`, bytes `BOLD_TTF` |
-| Lucide icon font | `assets/fonts/lucide.ttf` | ISC (`assets/fonts/LICENSE-lucide.txt`) | `fonts::ICONS`, bytes `ICONS_TTF` |
+| Geist Regular (400) | `assets/fonts/geist/Geist-Regular.ttf` | SIL OFL 1.1 (`assets/fonts/geist/LICENSE`) | `fonts::DEFAULT`, bytes `REGULAR_TTF` |
+| Geist Medium (500) | `.../Geist-Medium.ttf` | SIL OFL 1.1 | `fonts::MEDIUM` |
+| Geist SemiBold (600) | `.../Geist-SemiBold.ttf` | SIL OFL 1.1 | `fonts::SEMIBOLD` |
+| Geist Bold (700) | `.../Geist-Bold.ttf` | SIL OFL 1.1 | `fonts::BOLD` |
+| Lucide icon font | `assets/fonts/lucide.ttf` | ISC (`assets/fonts/LICENSE-lucide.txt`) | `fonts::ICONS` |
 
-* All three are embedded with `include_bytes!` (`fonts::EMBEDDED`) and loaded once at start-up in `src/main.rs`, so nothing is read from the system at runtime.
-* `Pragati Narrow` is set as the application default font; every widget without an explicit `.font()` uses it. `BOLD` resolves to the real Bold face, not a synthesised one.
-* `icons.rs` holds 43 icon constants (for example `ADD`, `SEARCH`, `EXPORT`, `EDIT`, `REMOVE`, `ARROW_LEFT`, `ATTACH`, `SUN`, `MOON`, `KEBAB`).
-* `fonts::button_size()` and `fonts::label_size()` both return `typography::label()`.
+* All five are embedded with `include_bytes!` (`fonts::EMBEDDED`) and loaded once at start-up in `src/main.rs`.
+* Weight use follows the artifact: 500 for buttons, table headings, active nav rows and field labels; 600 for card/dialog headings; 700 for page titles and large figures.
+* The iced palette (`Theme::iced()`, used by `.theme(..)` in `main.rs`) carries `--bg`, `--fg`, `--pri`, `--suc`, `--des`, so a widget with no style of its own still draws in artifact colours.
+* `icons.rs` holds the icon constants, one Lucide code point each, drawn with `icons::icon(..)`.
 
 ## 3. Type scale
 
-All sizes are base values multiplied by **two** factors in `font_scale::scaled(base)`:
+Base 14 px (`--fs-base`). Every size is `base x user Font Size multiplier` (`font_scale::scaled`); the window width no longer changes type (`width_factor` is 1.0).
 
-```
-size = base × user Font Size multiplier × window-width factor
-```
+| Multiplier (Settings > Font Size) | Small | Medium (default) | Large | Extra Large |
+|---|--:|--:|--:|--:|
+| | 0.875 | 1.0 | 1.125 | 1.25 |
 
-User Font Size (Settings, persisted to `font_scale_preference.txt`):
+| Function | px | Artifact step | Used for |
+|----------|---:|---------------|----------|
+| `micro()` | 10 | `--fs-10` | smallest text |
+| `filter_count()` | 11 | `--fs-11` | count badges |
+| `caption()` | 12 | `--fs-12` | table headings, badges, secondary lines |
+| `small()` / `profile_name()` | 13 | `--fs-13` | dense lines, sidebar user name |
+| `body()` / `label()` / `form_input()` | 14 | `--fs-14` | body, buttons, inputs, table cells |
+| `emphasis()` / `panel_title()` | 16 | `--fs-16` | card headings |
+| `icon()` | 18 | `.ic` | nav and tile icons |
+| `subtitle()` / `app_name()` | 18 | `--fs-18` | dialog headings, brand |
+| `title()` / `stat_value()` | 24 | `--fs-24` | page titles, stat figures |
+| `display()` | 30 | `--fs-30` | hero figures |
 
-| Choice | Multiplier |
-|--------|-----------:|
-| Small | 0.875 |
-| Medium (default) | 1.0 |
-| Large | 1.125 |
-| Extra Large | 1.25 |
+Controls grow with the type scale through `spacing::grown(base)`.
 
-Window-width factor (`font_scale::width_factor`, from the shared breakpoints):
+## 4. Spacing, radii and breakpoints
 
-| Window width | Factor |
-|--------------|-------:|
-| < 800 px | 0.9 |
-| 800 – < 1200 px | 1.0 |
-| 1200 – < 1700 px | 1.1 |
-| ≥ 1700 px (about a 1920 screen) | 1.2 |
+Spacing tokens (`spacing.rs`) are the artifact's `--sp-*`: 1, 2, 4, 5, 6, 8, 10, 12, 14, 16, 18, 20, 24, 30, 32, 40 (`SPACE_n`; `XS`/`SM`/`MD`/`LG`/`XL` = 4/8/16/24/32).
 
-Base sizes in `typography.rs` (Medium, 800–1199 px window):
+Fixed sizes from the artifact: `TOP_BAR_HEIGHT` 64 (`.hd`, `.sbh`), `CONTROL_HEIGHT` 36 (`.btn`, `.inp`), `CONTROL_HEIGHT_SM` 32, `TABLE_ROW_HEIGHT` 65 (`--rowh`), `TABLE_HEADER_HEIGHT` 36, `CARD_PAD` 20 (`--pad`), `SEARCH_WIDTH` 288, side drawer `side_panel::WIDTH` 360, sidebar `SIDEBAR_WIDTH` 260 / `SIDEBAR_COLLAPSED_WIDTH` 68, `AVATAR_SIZE` 32, `ICON_BOX_SIZE` 40.
 
-| Function | Base size (px) | Used for |
-|----------|---------------:|----------|
-| `micro()` | 10 | smallest text |
-| `filter_count()` | 11 | count pills/badges ("12 Total") |
-| `caption()` | 12 | secondary/subtitle text |
-| `small()` | 13 | dense secondary lines |
-| `profile_name()` | 13.5 | sidebar user name (not part of the monotonic-scale test) |
-| `body()` / `BASE_BODY` | 14 | default body text, field labels |
-| `label()` | 15 | button labels, inputs, table cells, toolbar controls |
-| `emphasis()` | 16 | emphasised text, small icon glyphs |
-| `form_input()` | `body() + 2` = 16 | text inside detail-form inputs/dropdowns |
-| `panel_title()` | 17 | in-panel/card heading |
-| `app_name()` | 17 | sidebar brand text |
-| `subtitle()` | 22 | sub-heading of a block on a page |
-| `title()` | 28 | standalone page title |
-| `stat_value()` | 28 | dashboard stat numbers |
-| `display()` | 34 | hero figure / opening heading |
-| `checkbox_size()` | 16 (fixed, not scaled) | checkbox box dimension, not a text size |
+Radii (`states.rs`): `RADIUS_BOX` 4 (`--r-4`), `RADIUS_BADGE` 5, `RADIUS_SM` 6 (badges), `RADIUS_MD` 8 (buttons, inputs, nav rows), `RADIUS_LG` 14 (cards, tables, dialogs), `RADIUS_PILL` 999.
 
-Controls grow with the type scale through `spacing::grown(base)` (`base × body() / 14`): `card_height()` (220), `icon_button_size()` (36), `icon_box_size()` (44), `grid_cell_size()` (28), `page_button_width()` (32), `table_row_height()` (52).
+Shadows (`shadows.rs`): `card` = `--shd`, `menu` = `--shadow-md`, `dialog` = `--shadow-lg`, `drawer` = `--shadow-drawer`, each with the artifact's light/dark alpha.
 
-## 4. Spacing, radii and responsive breakpoints
+State values: disabled 0.5, row hover 55 % of `--mut`, row divider 60 % of `--bd`, tint (nav badge, avatar, progress rail) 18 % / 14 % of `--pri`, focused input border 2 px `--pri-ink`.
 
-Spacing tokens (`spacing.rs`):
-
-| Token | px | Token | px |
-|-------|---:|-------|---:|
-| `SPACE_1` | 1 | `SPACE_14` | 14 |
-| `SPACE_2` | 2 | `SPACE_18` | 18 |
-| `SPACE_4` / `XS` | 4 | `SPACE_20` | 20 |
-| `SPACE_5` | 5 | `SPACE_24` / `LG` | 24 |
-| `SPACE_6` | 6 | `SPACE_30` | 30 |
-| `SPACE_8` / `SM` | 8 | `XL` | 32 |
-| `SPACE_10` | 10 | `SPACE_40` | 40 |
-| `SPACE_12` | 12 | `MD` | 16 |
-
-Page padding: `HEADER_PADDING` = 24/24/0/24 (top/right/bottom/left); `CONTENT_PADDING` = 0/24/24/24.
-Other fixed sizes: `SCROLLBAR_WIDTH` 8, `SEARCH_WIDTH` 260, `SEARCH_MIN_WIDTH` 140, `BUTTON_MIN_WIDTH` 72, `TABLE_ROW_HEIGHT` 52, `SUMMARY_PANEL_WIDTH` 260, `PANEL_MIN_WIDTH` 420, `PANEL_TWO_COLUMN_MIN_WIDTH` 520, sidebar `EXPANDED_WIDTH` 252 / `COLLAPSED_WIDTH` 72.
-
-Corner radii (`states.rs`): `RADIUS_SM` 6, `RADIUS_MD` 10, `RADIUS_LG` 14, `RADIUS_PILL` 999.
-
-Breakpoints:
-
-| Class | Width | Card grid columns | Side panel |
-|-------|-------|:-----------------:|------------|
-| `Narrow` | < 800 | 1 | replaces the content while open |
-| `Medium` | 800 – < 1200 | 2 | 45 % of the page, never < 420 px, beside the content |
-| `Wide` | ≥ 1200 | 3 | 1/3 of the page, never < 420 px, beside the content |
-| (type scale only) | ≥ 1700 | 3 | type scale grows once more (factor 1.2) |
-
-A panel at least 520 px wide lays its fields out in two columns. `spacing::panel_split(inner, panel_open, gap)` computes the split.
-
-Card grids show `VISIBLE_CARD_ROWS` = 2 whole rows when the height allows (never below one); a row may stretch up to `CARD_STRETCH_MAX` = 1.5× `card_height()`; rows are `ROW_GAP` = 16 apart.
-
-State alphas (`states.rs`): solid-button hover 0.85, neutral-control hover 0.6, outline-button hover 0.1, ghost-row hover 0.06, selected 0.14, tinted panel 0.08, table-row hover 0.5, textbox selection tint 0.25, disabled 0.45 (0.65 on dark). `Theme::tint_alpha` doubles a tint alpha on dark (max 1.0).
+Breakpoints stay `Narrow` < 800, `Medium` < 1200, `Wide` (`spacing::layout_class`).
 
 ## 5. Colours
 
-Colours are `Theme` methods in `frontend/components/colors.rs` (enum `Theme { Light, Dark }`). The theme is detected once at launch with `dark-light`, can be toggled with the sidebar sun/moon button, and is persisted to `theme_preference.txt` in the data directory.
+Colours are `Theme` methods in `frontend/components/colors.rs` (enum `Theme { Light, Dark }`). Dark is the artifact's default; light is its `.light` override. The theme is detected once with `dark-light`, toggled with the sidebar sun/moon button and persisted to `theme_preference.txt`.
 
-### 5.1 Dark theme – product owner palette (target)
+| Artifact token | Dark | Light | `Theme` method |
+|---|---|---|---|
+| `--bg` | `#010101` | `#F9FAFB` | `page_bg` |
+| `--fg` | `#E2E6E8` | `#060D11` | `text_primary`, `neutral_font` |
+| `--card` | `#141414` | `#FFFFFF` | `surface` |
+| `--pop` | `#181818` | `#FFFFFF` | `popover` |
+| `--mut` | `#1E1E1E` | `#EFF2F4` | `neutral_bg`, `surface_hover` |
+| `--mfg` | `#869197` | `#616B70` | `neutral_front` |
+| `--bd` | `#292929` | `#E2E6E8` | `neutral_border` |
+| `--trk` | `#EEEEEE` | `#E4E8EA` | `track` |
+| `--pri` | `#4E4E52` | `#4E4E52` | `primary` |
+| `--pri-ink` | `#B5B5B6` (pri 42 % + white) | `#4E4E52` | `primary_ink`, `neutral_border_hover` (focus) |
+| `--prf` | `#FFFFFF` | `#FFFFFF` | `accent_front` |
+| `--suc` / `--on-suc` | `#2F9F3D` / `#04140A` | `#007406` / `#FFFFFF` | `positive_bg`, `positive_front` / `positive_on` |
+| `--des` / `--on-des` | `#FF3A37` / `#1C0302` | `#E7000B` / `#FFFFFF` | `negative_bg`, `negative_front` / `negative_on` |
+| `--war` / `--on-war` | `#ED9A00` / `#1A1100` | same | `warning_bg`, `warning_front` / `warning_on` |
+| `--c3` / `--on-info` | `#2389E2` / `#010D1A` | same | `info_bg` / `info_on` |
+| `--c1..--c5` | `pri-ink`, `#009294`, `#2389E2`, `#D48E00`, `#A95CBB` | same (c1 = `--pri`) | `series(0..=4)` |
+| `--sb` | `#040404` | `#FFFFFF` | `sidebar_bg` |
+| `--sba` | `#161616` | `#EFF2F4` | `sidebar_hover`, `sidebar_active` |
+| `--sbb` | `#242424` | `#E2E6E8` | `sidebar_divider` |
+| `--sbt` / `--sbm` / `--sbi` | `#DBDFE1` / `#7D878C` / `#9AA4A9` | `#1B2327` / `#6A757A` / `#6A757A` | `sidebar_text` / `sidebar_muted` / `sidebar_icon` |
+| `--scrim` | black 60 % | black 40 % | `scrim` |
 
-| Group | Token | Hex | RGB |
-|-------|-------|-----|-----|
-| General | Primary Background | `#1D1D20` | 29, 29, 32 |
-| General | Primary Click/Active Background | `#39393D` | 57, 57, 61 |
-| General | Primary Hover Background | `#2D2D31` | 45, 45, 49 |
-| General | Primary Border | `#46464B` | 70, 70, 75 |
-| General | Primary Font | `#FFFFFF` | 255, 255, 255 |
-| Navigation | Background | `#39393D` | 57, 57, 61 |
-| Navigation | Bar | `#46464B` | 70, 70, 75 |
-| Navigation | Hover | `#4B4B51` | 75, 75, 81 |
-| Navigation | Active | `#55555C` | 85, 85, 92 |
-| Positive status | Font | `#006100` | 0, 97, 0 |
-| Positive status | Background | `#C6EFCE` | 198, 239, 206 |
-| Negative status | Font | `#9C0006` | 156, 0, 6 |
-| Negative status | Background | `#FFC7CE` | 255, 199, 206 |
+Status pills are solid (`.bd`): fill = status colour, label = its `--on-*`. Soft variants (icon boxes, timeline dots, coloured text) use the status colour at 18 % with the colour itself as ink (`badges::tone_colors`).
 
-### 5.2 Dark theme – values currently in the code
+Unit tests in `colors.rs` lock every value above and the WCAG ratios (text 7:1, secondary text and `--pri-ink` 4.5:1, labels on fills 4.5:1; sidebar muted on `--sba` is 4.3:1 in the light artifact, so it is tested at 4:1).
 
-| Method | Hex | Notes |
-|--------|-----|-------|
-| `page_bg` | `#222226` (34,34,38) | |
-| `surface` | `#1E1E22` | marked `PLACEHOLDER` in code; sidebar and cards |
-| `surface_hover` | `#1F2937` | table header, scrollbar track |
-| `text_primary` | `#F2F2F5` | `PLACEHOLDER` |
-| `neutral_bg` | `#3A3D44` | status pills, dividers |
-| `neutral_bg_hover` | `#6B7280` | |
-| `neutral_font` | `#B5B5B5` | button label on neutral controls |
-| `neutral_front` | `#B7BDC6` | `PLACEHOLDER`; muted text, inactive nav |
-| `neutral_border` | `#74747C` | |
-| `neutral_border_hover` | `#FFFFFF` | |
-| `primary` | `#7B8699` | accent; active nav item font |
-| `primary_hover` | `#5F697A` | |
-| `secondary` / `secondary_hover` | `#4B5563` / `#6B7280` | |
-| `add` / `add_hover` | `#FF8904` / `#FF9D2E` | same as light |
-| `positive_bg` / `positive_bg_hover` / `positive_front` | `#164A2B` / `#16A34A` / `#7FE08C` | front is `PLACEHOLDER` |
-| `negative_bg` / `negative_bg_hover` / `negative_front` | `#5A1E24` / `#DC2626` / `#FF8A93` | front is `PLACEHOLDER` |
-| `warning_bg` / `warning_front` | `#3A2E0A` / `#FFD166` | both `PLACEHOLDER` |
-| `header_bg` / `header_bg_hover` / `header_front` | `#EF4444` / `#DC2626` / `#FF8A93` | |
-| `accent_front` | `#FFFFFF` | label on filled accent buttons |
+## 6. Components
 
-### 5.3 Light theme (`Theme::Light`)
-
-| Method | Hex |
-|--------|-----|
-| `page_bg` / `surface` | `#FFFFFF` |
-| `surface_hover` | `#F8FAFC` |
-| `text_primary` | `#000000` |
-| `neutral_bg` | `#E5E7EB` |
-| `neutral_bg_hover` | `#F8FAFC` |
-| `neutral_font` | `#111827` |
-| `neutral_front` | `#4B5563` |
-| `neutral_border` | `#EBEBEB` |
-| `neutral_border_hover` | `#2C8FBD` |
-| `primary` / `primary_hover` | `#51A2FF` / `#56AED7` |
-| `secondary` / `secondary_hover` | `#6B7280` / `#4B5563` |
-| `add` / `add_hover` | `#FF8904` / `#FF9D2E` |
-| `positive_bg` / `positive_bg_hover` / `positive_front` | `#C6F1CE` / `#16A34A` / `#006400` |
-| `negative_bg` / `negative_bg_hover` / `negative_front` | `#FFC8CE` / `#DC2626` / `#9C000A` |
-| `warning_bg` / `warning_front` | `#FFEBA0` / `#9C5A00` |
-| `header_bg` / `header_bg_hover` / `header_front` | `#FFC8CE` / `#DC2626` / `#9C000A` |
-
-The light palette is locked by the unit test `light_theme_matches_the_original_white_theme_values`.
-
-### 5.4 Table and scrollbar values (`table.rs`, `scrollbar.rs`)
-
-| Function | Light | Dark (derivation → resulting value) |
-|----------|-------|--------------------------------------|
-| `border_color` | `#D1D5DB` | `neutral_border` → `#74747C` |
-| `header_background` | `#F8FAFC` | `surface_hover` → `#1F2937` |
-| `hover_background` | `#F0F9FF` | `primary_tint(0.18)` → `#7B8699` at alpha 0.36 |
-| `divider_color` / `grid_line_color` | `#F0F2F5` | `neutral_bg` → `#3A3D44` |
-| `scrollbar_track` | `#F8FAFC` | `surface_hover` → `#1F2937` |
-| `scrollbar_thumb` | `#56AED7` | `primary_hover` → `#5F697A` |
-| `scrollbar_thumb_hover` | `#2C8FBD` | `primary` → `#7B8699` |
-
-Scrollbars are 8 px wide (`SCROLLBAR_WIDTH`) in their own 8 px gutter so they never paint over content; the row-snap bar is a vertical slider with a rounded rail and a 40 px thumb (`scrollbar::row_track`).
-
-## 6. Palette vs code
-
-Comparison of the dark values above (section 5.1) with the dark values in the code (section 5.2). **The code was not changed**; this is a report. "Closest token" is the existing method that plays the same role.
-
-| Owner token | Owner value | Closest code token (dark) | Code value | Match |
-|-------------|-------------|---------------------------|------------|:-----:|
-| Primary Background | `#1D1D20` | `page_bg` | `#222226` | ✗ (+5,+5,+6) |
-| Primary Background (cards/sidebar) | `#1D1D20` | `surface` | `#1E1E22` | ✗ (+1,+1,+2), placeholder |
-| Primary Click/Active Background | `#39393D` | `neutral_bg` (pressed/selected pills) | `#3A3D44` | ✗ |
-| Primary Hover Background | `#2D2D31` | `surface_hover` | `#1F2937` | ✗ (blue-tinted) |
-| Primary Border | `#46464B` | `neutral_border` | `#74747C` | ✗ (much lighter) |
-| Primary Font | `#FFFFFF` | `text_primary` | `#F2F2F5` | ✗ (placeholder) |
-| Navigation Background | `#39393D` | `surface` (sidebar container) | `#1E1E22` | ✗ |
-| Navigation Bar | `#46464B` | — (sidebar uses `neutral_bg` divider `#3A3D44`) | — | ✗ no token |
-| Navigation Hover | `#4B4B51` | — (nav rows have no dedicated hover background) | — | ✗ no token |
-| Navigation Active | `#55555C` | `primary` used as active item *font* colour | `#7B8699` | ✗ different role |
-| Positive font | `#006100` | `positive_front` | `#7FE08C` | ✗ (light-on-dark variant, placeholder) |
-| Positive background | `#C6EFCE` | `positive_bg` | `#164A2B` | ✗ (dark green instead of pale) |
-| Negative font | `#9C0006` | `negative_front` | `#FF8A93` | ✗ (placeholder) |
-| Negative background | `#FFC7CE` | `negative_bg` | `#5A1E24` | ✗ (dark red instead of pale) |
-
-Result: **0 of 14 tokens match**; 12 differ in value and 2 (Navigation Bar, Navigation Hover) have no corresponding token at all. Navigation has no dedicated tokens: `sidebar.rs` uses `surface`, `neutral_bg`, `neutral_front` and `primary`.
-
-Additional differences found while comparing the owner status colours with the **light** theme in the code (the owner values are the classic spreadsheet "Good/Bad" colours):
-
-| Owner | Owner value | Light theme in code | Code value |
-|-------|-------------|---------------------|------------|
-| Positive font | `#006100` | `positive_front` | `#006400` |
-| Positive background | `#C6EFCE` | `positive_bg` | `#C6F1CE` |
-| Negative font | `#9C0006` | `negative_front` | `#9C000A` |
-| Negative background | `#FFC7CE` | `negative_bg` | `#FFC8CE` |
-
-The product-owner status pairs look like light-theme values; whether they should also be used unchanged on the dark theme is an [open question](#12-open-questions). Note that the owner pairs would give a pale chip on a dark page (fine for contrast, see [section 9](#9-accessibility)).
+* **Buttons** (`button.rs`): `primary` (`.btn`), `neutral`/`secondary` (`.btn.sec`), `outlined` (`.btn.out`), `plain` (`.btn.gh`/`.sq`), `destructive`/`negative` (`.btn.des`), `positive`, `nav_item` (`.ni`); radius 8, disabled 50 %.
+* **Inputs** (`inputs.rs`, `dropdown.rs`, `search.rs`): `--card` fill, 1 px `--bd`, radius 8; focus 2 px `--pri-ink`.
+* **Tables** (`data_table.rs`, `table.rs`): 36 px header with a rule, 65 px rows, 60 % dividers, 55 % `--mut` hover, 16 px checkbox, solid status pills, 32 px initials avatars.
+* **Cards and pages** (`panels.rs`): `card`/`flat_card` (`.card`), `page` (`.ph`), `section_card` (`.ch`/`.cb`), `auth_card` (centred sign-in card).
+* **Tabs** (`tabs.rs`): underline tabs (`.utabs`).
+* **Side drawer** (`side_panel.rs`): 360 px, `--pop` fill.
+* **Sidebar** (`sidebar.rs`): 260/68 px rail with a 64 px header, 36 px nav rows, user row and collapse button in the footer.
+* **Scrollbars** (`scrollbar::style`): transparent rail, `--mfg` thumb.
 
 ## 7. Layout patterns
 
@@ -260,7 +143,7 @@ The product-owner status pairs look like light-theme values; whether they should
 
 ```mermaid
 flowchart LR
-    S[Sidebar<br/>252 px / 72 px collapsed] --- C[Content area]
+    S[Sidebar<br/>260 px / 68 px collapsed] --- C[Content area]
     C --> H[Page header]
     C --> T[Toolbar / filters]
     C --> B[Body: table or row-snap cards]
@@ -268,7 +151,7 @@ flowchart LR
     C -. side panel .-> P[Side panel<br/>add / edit]
 ```
 
-The sidebar (`sidebar.rs`) has a brand row, a scrolling navigation list (primary routes, divider, secondary routes), a profile card and the theme toggle. Routes are listed in `src/main.rs` (`NAV_ITEMS`).
+The sidebar (`sidebar.rs`) is a full-height rail (see section 6): a 64 px brand header, a scrolling navigation list (primary routes, divider, secondary routes), then the user row, theme toggle and collapse button. The artifact's top bar (global search, notifications) is not built: the app has neither feature. Routes are listed in `src/main.rs` (`NAV_ITEMS`).
 
 ### 7.2 Page header
 
@@ -280,7 +163,7 @@ The sidebar (`sidebar.rs`) has a brand row, a scrolling navigation list (primary
 
 ### 7.4 Table
 
-`table.rs` / `data_table.rs`: bordered rounded card (`RADIUS_LG`), header row with sortable headings (`sort_header`), 52 px rows rendered as buttons for hover feedback, 1 px dividers, optional select-box column (44 px) and action column (48 px) with a kebab menu. A header aligned above a scrolled body reserves `SCROLLBAR_WIDTH` on its right.
+`table.rs` / `data_table.rs`: bordered rounded card (`RADIUS_LG`), header row with sortable headings (`sort_header`), 65 px rows rendered as buttons for hover feedback, 1 px dividers, optional select-box column (44 px) and action column (48 px) with a kebab menu. A header aligned above a scrolled body reserves `SCROLLBAR_WIDTH` on its right.
 
 ### 7.5 Card list (row-snap)
 
@@ -306,49 +189,39 @@ Results and errors are shown inline in the page or panel (`state.message` / `sta
 
 ### 9.1 Contrast (WCAG 2.x, calculated)
 
-Ratios are computed with the WCAG relative-luminance formula. AA requires 4.5:1 for normal text and 3:1 for large text and UI boundaries.
-
-**Product-owner dark palette**
+Ratios use the WCAG relative-luminance formula for the artifact values in section 5; AA needs 4.5:1 for normal text, 3:1 for large text and UI boundaries.
 
 | Pair | Ratio | Verdict |
 |------|------:|---------|
-| Primary Font `#FFFFFF` on Primary Background `#1D1D20` | **16.82:1** | AAA |
-| Primary Font on Click/Active `#39393D` | **11.50:1** | AAA |
-| Primary Font on Hover `#2D2D31` | **13.71:1** | AAA |
-| Primary Font on Navigation Background `#39393D` | **11.50:1** | AAA |
-| Primary Font on Navigation Bar `#46464B` | **9.38:1** | AAA |
-| Primary Font on Navigation Hover `#4B4B51` | **8.66:1** | AAA |
-| Primary Font on Navigation Active `#55555C` | **7.39:1** | AAA |
-| Positive font `#006100` on `#C6EFCE` | **6.14:1** | AA |
-| Negative font `#9C0006` on `#FFC7CE` | **5.92:1** | AA |
-| Primary Border `#46464B` on Primary Background | **1.79:1** | below the 3:1 non-text guideline |
+| Dark text on page `#E2E6E8` on `#010101` | **16.62:1** | AAA |
+| Dark text on card `#E2E6E8` on `#141414` | **14.67:1** | AAA |
+| Dark muted on card `#869197` on `#141414` | **5.71:1** | AA |
+| Dark pri-ink on card `#B5B5B6` on `#141414` | **8.99:1** | AAA |
+| Dark white on primary `#FFFFFF` on `#4E4E52` | **8.28:1** | AAA |
+| Dark on-suc on suc `#04140A` on `#2F9F3D` | **5.54:1** | AA |
+| Dark on-des on des `#1C0302` on `#FF3A37` | **5.56:1** | AA |
+| Dark on-war on war `#1A1100` on `#ED9A00` | **8.20:1** | AAA |
+| Dark suc text on card `#2F9F3D` on `#141414` | **5.39:1** | AA |
+| Dark des text on card `#FF3A37` on `#141414` | **5.19:1** | AA |
+| Dark border on card `#292929` on `#141414` | **1.27:1** | below 3:1 |
+| Light text on page `#060D11` on `#F9FAFB` | **18.72:1** | AAA |
+| Light muted on card `#616B70` on `#FFFFFF` | **5.46:1** | AA |
+| Light pri-ink on card `#4E4E52` on `#FFFFFF` | **8.28:1** | AAA |
+| Light white on primary `#FFFFFF` on `#4E4E52` | **8.28:1** | AAA |
+| Light white on suc `#FFFFFF` on `#007406` | **6.00:1** | AA |
+| Light white on des `#FFFFFF` on `#E7000B` | **4.77:1** | AA |
+| Light on-war on war `#1A1100` on `#ED9A00` | **8.20:1** | AAA |
+| Light war text on card `#ED9A00` on `#FFFFFF` | **2.28:1** | below 3:1 |
+| Light border on card `#E2E6E8` on `#FFFFFF` | **1.26:1** | below 3:1 |
+| Sidebar text on --sb (dark) `#DBDFE1` on `#040404` | **15.28:1** | AAA |
+| Sidebar muted on --sba (light) `#6A757A` on `#EFF2F4` | **4.21:1** | large text / UI only |
 
-**Values currently in the code**
-
-| Pair | Ratio | Verdict |
-|------|------:|---------|
-| Dark `text_primary` `#F2F2F5` on `page_bg` `#222226` | 14.19:1 | AAA |
-| Dark `neutral_front` `#B7BDC6` on `page_bg` | 8.38:1 | AAA |
-| Dark `positive_front` `#7FE08C` on `positive_bg` `#164A2B` | 6.32:1 | AA |
-| Dark `negative_front` `#FF8A93` on `negative_bg` `#5A1E24` | 5.66:1 | AA |
-| Dark `warning_front` `#FFD166` on `warning_bg` `#3A2E0A` | 9.25:1 | AAA |
-| Dark `primary` `#7B8699` (active nav) on sidebar `surface` `#1E1E22` | 4.52:1 | AA (just) |
-| Dark `neutral_border` `#74747C` on `page_bg` | 3.42:1 | passes 3:1 |
-| Dark white label on `primary` button `#7B8699` | 3.68:1 | large text only |
-| Light `text_primary` `#000000` on white | 21.00:1 | AAA |
-| Light `neutral_front` `#4B5563` on white | 7.56:1 | AAA |
-| Light `positive_front` `#006400` on `#C6F1CE` | 5.98:1 | AA |
-| Light `negative_front` `#9C000A` on `#FFC8CE` | 5.96:1 | AA |
-| Light `warning_front` `#9C5A00` on `#FFEBA0` | 4.55:1 | AA (just) |
-| Light `primary` `#51A2FF` on white | 2.64:1 | **fails** as text / UI boundary |
-| Light white label on `primary` button `#51A2FF` | 2.64:1 | **fails** AA for normal text |
-
-Reproduce: the script used is a 20-line WCAG luminance calculation; any equivalent calculator gives the same values.
+Notes: hairline borders (`--bd`) are decorative and fall below 3:1 in both themes, as in the artifact; the warning colour as *text* on a white card is low in the light theme (artifact value), use it with its pill fill where possible.
 
 ### 9.2 Other accessibility facts
 
 * Text size can be changed by the user (Small … Extra Large) and grows with the window width; controls grow with it (`spacing::grown`).
-* Status pills combine colour with a leading dot icon (`STATUS_DOT`) and, by design, the status word (not audited for every screen).
+* Status pills combine a solid colour with the status word (no dot), as in the artifact.
 * Disabled controls stay readable (opacity 0.45 light, 0.65 dark).
 * There is no screen-reader integration: iced 0.13 does not expose an accessibility tree. This is a platform limitation, not a project decision.
 * No high-contrast theme exists.
@@ -367,7 +240,7 @@ Treat keyboard accessibility as **Planned**.
 
 | Limitation | Detail |
 |------------|--------|
-| **Pragati Narrow has no Urdu/Arabic glyphs** | The embedded files are Latin subsets ("Basic Latin + Latin-1 + common punctuation/currency"). Urdu and Arabic text would render as missing glyphs or a system fallback. `frontend/i18n/{en,ur,ar}.rs` are one-line stubs, so no translated UI exists yet. |
+| **Geist has no Urdu/Arabic glyphs** | The embedded Geist files cover Latin scripts only. Urdu and Arabic text would render as missing glyphs or a system fallback. `frontend/i18n/{en,ur,ar}.rs` are one-line stubs, so no translated UI exists yet. |
 | **No Rupee sign (₹ U+20B9, or Pakistani Rupee ₨ U+20A8) glyph** | Not present in the Latin subset. Currency is shown by code (for example `PKR`, `USD`) or text, never by the symbol. |
 | No right-to-left layout | iced 0.13 has no RTL layout support. |
 | Light-theme `primary` (`#51A2FF`) has 2.64:1 contrast against white | See [section 9](#9-accessibility). |
@@ -376,10 +249,8 @@ Treat keyboard accessibility as **Planned**.
 
 ## 12. Open questions
 
-1. Should the dark theme in code be changed to the product-owner palette (all 14 tokens differ today)? Who decides, and when?
-2. Navigation needs three new tokens (Bar, Hover, Active) if the owner palette is adopted; naming not decided.
-3. Are the owner status colours (`#006100/#C6EFCE`, `#9C0006/#FFC7CE`) meant to be used unchanged on the dark theme, or are they the light-theme values?
-4. `modal.rs`, `dialogs.rs` and `confirmation.rs` are `// TODO` stubs that no view uses; remove them or keep them reserved?
-5. Is a Pragati Narrow build with Urdu/Arabic coverage (or a second bundled font) planned? Which Rupee representation should be used?
-6. Which keyboard shortcuts and tab order are required (Planned)?
-7. `typography.rs` comments mention open questions about `headers::page_title_size()`; the `headers.rs` size constants were not audited for this document.
+1. The artifact's top bar (global search, notifications bell, user menu) has no matching feature in the app; build it or leave the page headers as the only top row?
+2. The artifact's primary colour is a neutral grey (`#4E4E52`); it also lets the user pick another primary (`--pri-default`). Should a primary colour picker be added to Settings?
+3. `modal.rs`, `dialogs.rs` and `confirmation.rs` are `// TODO` stubs that no view uses (the artifact has a dialog, `.dlg`); build them if a confirmation flow is wanted.
+4. Is a build with Urdu/Arabic coverage (or a second bundled font) planned? Which Rupee representation should be used?
+5. Which keyboard shortcuts and tab order are required (Planned)?

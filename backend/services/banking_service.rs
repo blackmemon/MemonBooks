@@ -1,5 +1,5 @@
 //! The banking domain's service layer, for
-//! `accounting/maintain/bank_of_accounts_view.rs`. The view mutates data
+//! `accounting/maintain/bank_accounts_view.rs`. The view mutates data
 //! (creating, editing and archiving bank accounts), so it routes through
 //! banking_service.rs rather than report_service.rs, which is reserved
 //! for read-only presentation. Also wraps `AccountingRepository` for the

@@ -118,13 +118,13 @@ impl Check {
                 } else if self.step == 3 {
                     maintain_view::update(
                         &mut self.maintain,
-                        maintain_view::Message::Vendors(vendors_view::Message::OpenForm),
+                        maintain_view::Message::Vendors(vendors_view::Message::OpenForm(None)),
                         &self.ctx,
                     );
                 } else if self.step == 4 {
                     maintain_view::update(
                         &mut self.maintain,
-                        maintain_view::Message::Vendors(vendors_view::Message::Preview),
+                        maintain_view::Message::Vendors(vendors_view::Message::OpenPreview(1)),
                         &self.ctx,
                     );
                 }

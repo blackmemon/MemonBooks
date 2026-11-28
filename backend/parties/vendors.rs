@@ -1,6 +1,9 @@
 //! A vendor: who bills (Development Order step 10) and payables (this
 //! step) are owed to.
 
+use chrono::NaiveDate;
+use rust_decimal::Decimal;
+
 use crate::backend::core::errors::{AppError, AppResult};
 use crate::backend::core::reference_code;
 use crate::backend::core::validation::{require_max_length, require_non_empty, Validate};
@@ -66,6 +69,14 @@ pub struct Vendor {
     pub description: Option<String>,
     pub custom_fields: Vec<CustomField>,
     pub attachments: Vec<VendorAttachment>,
+    pub contact_person: Option<String>,
+    pub notes: Option<String>,
+    /// How much the company may owe the vendor; 0 means no limit.
+    pub credit_limit: Decimal,
+    /// What the company owed the vendor before the books started (a credit).
+    pub opening_balance: Decimal,
+    /// The day the vendor was added ("Vendor since").
+    pub created_on: Option<NaiveDate>,
 }
 
 impl Vendor {
@@ -89,6 +100,11 @@ impl Vendor {
             description: None,
             custom_fields: Vec::new(),
             attachments: Vec::new(),
+            contact_person: None,
+            notes: None,
+            credit_limit: Decimal::ZERO,
+            opening_balance: Decimal::ZERO,
+            created_on: Some(chrono::Utc::now().date_naive()),
         }
     }
 }
@@ -109,6 +125,9 @@ impl Validate for Vendor {
             return Err(AppError::Validation(
                 "payment terms (days) must not be negative".into(),
             ));
+        }
+        if self.credit_limit < Decimal::ZERO {
+            return Err(AppError::Validation("credit limit must not be negative".into()));
         }
         if !VENDOR_TYPES.contains(&self.vendor_type.as_str()) {
             return Err(AppError::Validation("vendor type is not supported".into()));

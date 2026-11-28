@@ -12,6 +12,7 @@ use memonbooks::backend::accounting::fiscal_periods::FiscalPeriod;
 use memonbooks::backend::core::roles::Role;
 use memonbooks::backend::core::users::User;
 use memonbooks::backend::inventory::products::Product;
+use memonbooks::backend::inventory::stock_movements::{MovementType, StockMovement};
 use memonbooks::backend::inventory::warehouses::Warehouse;
 use memonbooks::backend::organization::companies::Company;
 use memonbooks::backend::pos::cash_drawer::{self, CashDrawerEvent, CashDrawerEventType};
@@ -67,6 +68,18 @@ fn full_pos_session_rings_up_a_split_tender_sale_and_reconciles_cash() {
         .unwrap();
     let product = inventory_repo
         .create_product(&Product::new(company_id, "WIDGET-1", "Widget"))
+        .unwrap();
+
+    // Opening stock: POS refuses to sell more than is on hand.
+    inventory_repo
+        .record_movement(&StockMovement::new(
+            company_id,
+            product.id.unwrap(),
+            warehouse.id.unwrap(),
+            date(2026, 1, 1),
+            MovementType::Purchase,
+            dec!(10),
+        ))
         .unwrap();
 
     let accounting_repo = AccountingRepository::new(db.clone());

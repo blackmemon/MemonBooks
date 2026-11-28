@@ -194,3 +194,30 @@ mod tests {
         }
     }
 }
+
+/// What came into and went out of a warehouse: the sum of the positive and
+/// of the negative movements (the warehouse card's "Stock in" and "Stock out").
+pub fn in_and_out(movements: &[StockMovement]) -> (Decimal, Decimal) {
+    movements.iter().fold((Decimal::ZERO, Decimal::ZERO), |(i, o), m| {
+        if m.quantity_delta >= Decimal::ZERO {
+            (i + m.quantity_delta, o)
+        } else {
+            (i, o - m.quantity_delta)
+        }
+    })
+}
+
+#[cfg(test)]
+mod in_and_out_tests {
+    use super::*;
+    use rust_decimal_macros::dec;
+
+    #[test]
+    fn stock_in_and_out_are_the_sums_of_the_two_directions() {
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        let m = |t, q| StockMovement::new(1, 1, 1, day, t, q);
+        let all = [m(MovementType::Purchase, dec!(100)), m(MovementType::Sale, dec!(-30)), m(MovementType::TransferOut, dec!(-20)), m(MovementType::TransferIn, dec!(5))];
+        assert_eq!(in_and_out(&all), (dec!(105), dec!(50)));
+        assert_eq!(in_and_out(&[]), (Decimal::ZERO, Decimal::ZERO));
+    }
+}

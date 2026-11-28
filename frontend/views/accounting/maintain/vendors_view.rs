@@ -1,217 +1,177 @@
-use crate::backend::accounting::vendors::{
-    compare_by_column, dash, day, default_column_visibility, export_headers, export_row, money,
-    optional_input, sort_of, vendor_column_value, COL_ATTACHMENTS, COL_BALANCE, COL_COMPANY_NAME,
-    COL_CREATE_TIMESTAMP, COL_CREDIT, COL_CUSTOM_FIELDS, COL_DEBIT, COL_DESCRIPTION, COL_EMAIL,
-    COL_MAILING_ADDRESS, COL_MODIFIED_TIMESTAMP, COL_PAYMENT_METHOD, COL_PAYMENT_TERMS, COL_PHONE,
-    COL_SELECT, COL_SERIAL, COL_SHIPPING_ADDRESS, COL_STATUS, COL_VENDOR_ID, COL_VENDOR_NAME,
-    COL_WEBSITE, DEFAULT_PAGE_SIZE, FIRST_DATA_COLUMN, PAGE_SIZES, VENDOR_ALWAYS_SELECTED,
-    VENDOR_HEADERS, VENDOR_OPTIONAL_COLUMNS, VENDOR_OPTIONAL_LABELS, VENDOR_STATUS_OPTIONS,
-    VENDOR_TYPE_LABEL, VENDOR_TYPE_OPTIONS, VENDOR_VISIBLE_COLUMNS,
-};
-use crate::backend::core::reference_code;
-use crate::backend::core::validation::Validate;
-use crate::backend::parties::vendors::{
-    CustomField, Vendor, VendorAttachment, VENDOR_PAYMENT_METHODS, VENDOR_TYPES,
-};
-use crate::backend::purchases::vendor_ledger::VendorLedger;
-use crate::backend::services::party_service::PartyService;
-use crate::backend::services::purchase_service::PurchaseService;
-use crate::database::exports::csv;
-use crate::frontend::components::badges::{self, BadgeTone};
-use crate::frontend::components::button as button_style;
-use crate::frontend::components::checkbox::{self as checkbox_style, CheckState};
-use crate::frontend::components::colors::Theme;
-use crate::frontend::components::table as table_style;
-use crate::frontend::components::toolbar::{self, StatusFilter};
-use crate::frontend::components::{
-    data_table, dropdown, forms, icons, labels, pagination, panels, scrollbar, search, spacing,
-    typography,
-};
-use crate::frontend::views::Ctx;
-use iced::widget::text::Wrapping;
-use iced::widget::{
-    button, column, container, responsive, row, scrollable, text, text_editor, text_input, Space,
-};
-use iced::{Alignment, Element, Length};
-use rust_decimal::Decimal;
+//! Vendors (artifact `ML.vendors`, the same screen as Vendors): the list with its tabs, search and
+//! columns; a click opens the record drawer (balances, terms, notes); Edit
+//! and Add Vendor open the form drawer; the drawer's arrow opens the
+//! full-page preview with the vendor ledger. Archive, restore and delete
+//! work on one vendor or on a selection.
+
 use std::collections::HashSet;
-use std::path::Path;
 
-mod preview;
-use preview::{refresh_ledger, vendor_preview, PREVIEW_TABS};
+use chrono::{NaiveDate, Utc};
+use iced::widget::{column, container, scrollable, text};
+use iced::{Element, Length};
+use rust_decimal::Decimal;
 
-const VENDOR_FORM_TABS: [&str; 6] = [
-    "Basic",
-    "Contact",
-    "Address",
-    "Additional",
-    VENDOR_HEADERS[COL_STATUS],
-    "Customization",
+use crate::backend::accounting::parties::{self as ledger_rules, Balance, Ledger, Profile, Side};
+use crate::backend::accounting::trial_balance::TrialBalanceLine;
+use crate::backend::core::validation::Validate;
+use crate::backend::parties::vendors::Vendor;
+use crate::backend::repositories::accounting_repository::AccountingRepository;
+use crate::backend::services::document_service::DocumentService;
+use crate::backend::services::party_service::PartyService;
+use crate::backend::transactions::documents::{Document, Kind};
+use crate::database::exports::csv;
+use crate::frontend::components::badges::BadgeTone;
+use crate::frontend::components::colors::Theme;
+use crate::frontend::components::data_table::{self, Cell, ColumnDef, Row};
+use crate::frontend::components::record_drawer::{self, Action, Editor, Field, FieldKind, Kind as ButtonKind, Tile};
+use crate::frontend::components::record_preview::{self, InfoCard, TAccount, TaskCard, Tone};
+use crate::frontend::components::toolbar::StatusFilter;
+use crate::frontend::components::{
+    button as button_style, confirmation, dropdown, fonts, icons, list_page, spacing, typography,
+};
+use crate::frontend::views::workflows::workflow_view::money;
+use crate::frontend::views::Ctx;
+
+/// Every column of the list, in order; the last five are hidden at first
+/// (`hid:1`).
+const COLUMN_LABELS: [&str; 15] = [
+    "ID",
+    "Name",
+    "Company",
+    "Phone",
+    "Email",
+    "Mailing Address",
+    "Debit",
+    "Credit",
+    "Net Balance",
+    "Status",
+    "Contact Person",
+    "NTN",
+    "Payment Terms",
+    "Credit Limit",
+    "Created",
 ];
+const COL_DEBIT: usize = 6;
+const COL_CREDIT: usize = 7;
+const COL_NET: usize = 8;
+const COL_STATUS: usize = 9;
+const COL_CREDIT_LIMIT: usize = 13;
+const DEFAULT_COLUMN_VISIBLE: usize = 10;
+/// Relative widths of the columns.
+const COLUMN_PORTIONS: [u16; 15] = [2, 3, 3, 3, 4, 4, 3, 3, 3, 3, 3, 3, 3, 3, 3];
+const PAGE_SIZES: [usize; 4] = [10, 25, 50, 100];
+const DEFAULT_PAGE_SIZE: usize = 10;
+/// The payment terms the form offers.
+const TERMS: [&str; 5] = ["Due on receipt", "Net 15", "Net 30", "Net 45", "Net 60"];
+/// The preview's tabs.
+const PREVIEW_TABS: [&str; 6] = [
+    "Open Tasks",
+    "Documents",
+    "Open Bills",
+    "Credit & Terms",
+    "Trial Balance",
+    "T-Account",
+];
+const DRAWER_TABS: [&str; 3] = ["Balances", "Terms", "Notes"];
+const FORM_TABS: [&str; 2] = ["Balances", "Notes"];
 
-#[derive(Debug, Default)]
+/// What the Add/Edit drawer edits, as text.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Form {
+    /// `None` while adding.
+    pub id: Option<i64>,
+    pub name: String,
+    pub company: String,
+    pub contact: String,
+    pub phone: String,
+    pub email: String,
+    pub address: Editor,
+    pub ntn: String,
+    pub terms: String,
+    pub status: String,
+    pub credit: String,
+    pub opening: String,
+    pub notes: Editor,
+    pub errors: Vec<String>,
+}
+
+/// Which text of the form a message edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormField {
+    Name,
+    Company,
+    Contact,
+    Phone,
+    Email,
+    Address,
+    Ntn,
+    Terms,
+    Status,
+    Credit,
+    Opening,
+    Notes,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct State {
     vendors: Vec<Vendor>,
-    form: VendorForm,
+    /// The sales documents the balances and the ledger are worked out from.
+    docs: Vec<Document>,
+    today: Option<NaiveDate>,
     search: String,
-    vendor_type_filter: String,
-    editing_id: Option<i64>,
-    selected: HashSet<i64>,
     status_filter: StatusFilter,
+    selected: HashSet<i64>,
     columns_open: bool,
     column_visible: Vec<bool>,
-    form_open: bool,
-    show_preview: bool,
-    ledger: Option<VendorLedger>,
-    ledger_error: Option<String>,
-    preview_tab: usize,
-    ledger_newest_first: bool,
-    /// Profile-column sections of the preview that are folded shut.
-    collapsed_sections: HashSet<usize>,
     page: usize,
+    /// `0` means "not chosen yet" -- see [`State::rows_per_page`].
     page_size: usize,
-    sort: Option<(usize, bool)>,
+    /// The vendor whose drawer is open, and its tab.
+    drawer: Option<i64>,
+    drawer_tab: usize,
+    /// The Add/Edit drawer, and its tab.
+    form: Option<Form>,
+    form_tab: usize,
+    /// The vendor whose full-page preview is open, its tab, period and menu.
+    preview: Option<i64>,
+    preview_tab: usize,
+    preview_menu: bool,
+    trial_balance: Vec<TrialBalanceLine>,
+    /// Vendors waiting for a "delete?" answer.
+    confirm_delete: Vec<i64>,
     message: Option<String>,
     error: Option<String>,
 }
 
-/// Everything typed into the Vendor Details panel.
-#[derive(Debug, Default)]
-struct VendorForm {
-    /// Vendor ID shown in the form; generated when "New Vendor" opens so
-    /// it is the same code that gets saved.
-    reference_code: String,
-    name: String,
-    company_name: String,
-    email: String,
-    phone: String,
-    tax_id: String,
-    vendor_type: String,
-    status: String,
-    payment_terms: String,
-    website: String,
-    mailing_address: String,
-    shipping_address: String,
-    payment_method: String,
-    description: text_editor::Content,
-    custom_fields: Vec<CustomField>,
-    attachments: Vec<VendorAttachment>,
-    renaming: Option<(usize, String)>,
-    tab: usize,
-}
-
-impl VendorForm {
-    /// A blank form for a new vendor, with the usual defaults.
-    fn new_vendor(reference_code: String) -> Self {
-        Self {
-            reference_code,
-            vendor_type: "Other".into(),
-            status: "Active".into(),
-            payment_terms: "30".into(),
-            ..Self::default()
-        }
-    }
-
-    fn from_vendor(vendor: &Vendor) -> Self {
-        let text = |value: &Option<String>| value.clone().unwrap_or_default();
-        Self {
-            reference_code: text(&vendor.reference_code),
-            name: vendor.name.clone(),
-            company_name: text(&vendor.company_name),
-            email: text(&vendor.email),
-            phone: text(&vendor.phone),
-            tax_id: text(&vendor.tax_id),
-            vendor_type: vendor.vendor_type.clone(),
-            status: if vendor.is_active {
-                "Active"
-            } else {
-                "Inactive"
-            }
-            .into(),
-            payment_terms: vendor.payment_terms_days.to_string(),
-            website: text(&vendor.website),
-            mailing_address: text(&vendor.mailing_address),
-            shipping_address: text(&vendor.shipping_address),
-            payment_method: text(&vendor.payment_method),
-            description: text_editor::Content::with_text(&text(&vendor.description)),
-            custom_fields: vendor.custom_fields.clone(),
-            attachments: vendor.attachments.clone(),
-            renaming: None,
-            tab: 0,
-        }
-    }
-
-    /// The description as typed, without the editor's trailing newline.
-    fn description_text(&self) -> String {
-        self.description.text().trim_end_matches('\n').to_string()
-    }
-
-    /// `vendor` with every field of this form written over it. Custom
-    fn apply(&self, vendor: Vendor, payment_terms_days: i32) -> Vendor {
-        Vendor {
-            name: self.name.clone(),
-            company_name: optional_input(&self.company_name),
-            email: optional_input(&self.email),
-            phone: optional_input(&self.phone),
-            tax_id: optional_input(&self.tax_id),
-            vendor_type: self.vendor_type.clone(),
-            is_active: self.status == "Active",
-            payment_terms_days,
-            website: optional_input(&self.website),
-            mailing_address: optional_input(&self.mailing_address),
-            shipping_address: optional_input(&self.shipping_address),
-            payment_method: optional_input(&self.payment_method),
-            description: optional_input(&self.description_text()),
-            custom_fields: self
-                .custom_fields
-                .iter()
-                .filter(|field| !field.name.trim().is_empty() || !field.value.trim().is_empty())
-                .cloned()
-                .collect(),
-            attachments: self.attachments.clone(),
-            ..vendor
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub enum Message {
-    NameChanged(String),
-    CompanyNameChanged(String),
-    EmailChanged(String),
-    PhoneChanged(String),
-    TaxIdChanged(String),
-    VendorTypeChanged(String),
-    VendorTypeFilterChanged(String),
-    StatusChanged(String),
-    PaymentTermsChanged(String),
-    WebsiteChanged(String),
-    MailingAddressChanged(String),
-    ShippingAddressChanged(String),
-    PaymentMethodChanged(String),
-    DescriptionEdited(text_editor::Action),
-    CustomFieldAdded,
-    CustomFieldNameChanged(usize, String),
-    CustomFieldValueChanged(usize, String),
-    CustomFieldRemoved(usize),
-    AddAttachment,
-    AttachmentRenameStarted(usize),
-    AttachmentRenameChanged(String),
-    AttachmentRenameDone,
-    AttachmentRemoved(usize),
-    FormTabChanged(usize),
-    OpenForm,
-    Preview,
-    PreviewTabChanged(usize),
-    PreviewSectionToggled(usize),
-    ToggleLedgerOrder,
-    Create,
-    EditRow(i64),
-    CancelEdit,
+    /// A row was clicked: open its drawer.
+    Open(i64),
+    CloseDrawer,
+    DrawerTab(usize),
+    NextDrawerTab,
+    /// The drawer's arrow, or "Preview": the full-page preview.
+    OpenPreview(i64),
+    ClosePreview,
+    PreviewTab(usize),
+    TogglePreviewMenu,
+    Copy(String),
+    /// The Edit button, or Add Vendor (`None`).
+    OpenForm(Option<i64>),
+    CloseForm,
+    FormTab(usize),
+    NextFormTab,
+    FormField(FormField, String),
+    /// An edit in a multi-line field (address, notes).
+    FormEdit(FormField, iced::widget::text_editor::Action),
+    Save,
+    /// Archive or restore one vendor (the drawer button).
+    SetActive(i64, bool),
+    AskDelete(Vec<i64>),
+    CancelDelete,
+    ConfirmDelete,
     RowSelected(i64, bool),
     SelectAllChanged(Vec<i64>, bool),
-    ClearSelection,
-    BulkDelete,
     BulkArchive,
     BulkRestore,
     BulkExportCsv,
@@ -226,8 +186,8 @@ pub enum Message {
     SelectAllColumns,
     DeselectAllColumns,
     ResetColumns,
-    /// Sort by the column at this index into `VENDOR_HEADERS`.
-    SortBy(usize),
+    /// Leave for a sales document (the id) or for a new sale invoice (`None`).
+    OpenDocument(Option<i64>),
 }
 
 impl State {
@@ -238,129 +198,240 @@ impl State {
             self.page_size
         }
     }
+
+    /// The first vendor's id (the screenshot tool opens it).
+    pub fn first_id(&self) -> Option<i64> {
+        self.vendors.first().and_then(|c| c.id)
+    }
+
+    fn today(&self) -> NaiveDate {
+        self.today.unwrap_or_else(|| Utc::now().date_naive())
+    }
+
+    fn vendor(&self, id: i64) -> Option<&Vendor> {
+        self.vendors.iter().find(|c| c.id == Some(id))
+    }
+
+    fn balance(&self, vendor: &Vendor) -> Balance {
+        ledger_rules::balance(Side::Vendor, &Profile::from(vendor), &self.docs)
+    }
+
+    fn visible(&self) -> Vec<bool> {
+        if self.column_visible.len() == COLUMN_LABELS.len() {
+            self.column_visible.clone()
+        } else {
+            default_visible()
+        }
+    }
+}
+
+fn default_visible() -> Vec<bool> {
+    (0..COLUMN_LABELS.len()).map(|i| i < DEFAULT_COLUMN_VISIBLE).collect()
 }
 
 pub fn load(ctx: &Ctx) -> State {
     let service = PartyService::new(ctx.db.clone());
+    let mut state = State { today: Some(Utc::now().date_naive()), ..State::default() };
     match service.list_vendors(ctx.company_id) {
-        Ok(vendors) => State {
-            vendors,
-            column_visible: default_column_visibility(),
-            ..Default::default()
+        Ok(vendors) => state.vendors = vendors,
+        Err(err) => state.error = Some(err.to_string()),
+    }
+    state.docs = sales_documents(ctx);
+    state
+}
+
+/// Every document that can touch a vendor.
+fn sales_documents(ctx: &Ctx) -> Vec<Document> {
+    let service = DocumentService::new(ctx.db.clone());
+    [
+        Kind::PurchaseInvoice,
+        Kind::PurchaseReturn,
+        Kind::CashPayment,
+        Kind::BankPayment,
+        Kind::PurchaseOrder,
+        Kind::GoodsReceipt,
+    ]
+    .into_iter()
+    .flat_map(|kind| service.list(ctx.company_id, kind).unwrap_or_default())
+    .collect()
+}
+
+/// The form of an existing vendor, or an empty one.
+fn form_of(vendor: Option<&Vendor>) -> Form {
+    match vendor {
+        Some(c) => Form {
+            id: c.id,
+            name: c.name.clone(),
+            company: c.company_name.clone().unwrap_or_default(),
+            contact: c.contact_person.clone().unwrap_or_default(),
+            phone: c.phone.clone().unwrap_or_default(),
+            email: c.email.clone().unwrap_or_default(),
+            address: Editor::new(&c.mailing_address.clone().unwrap_or_default()),
+            ntn: c.tax_id.clone().unwrap_or_default(),
+            terms: ledger_rules::terms_label(c.payment_terms_days),
+            status: if c.is_active { "Active" } else { "Archived" }.into(),
+            credit: c.credit_limit.normalize().to_string(),
+            opening: c.opening_balance.normalize().to_string(),
+            notes: Editor::new(&c.notes.clone().unwrap_or_default()),
+            errors: Vec::new(),
         },
-        Err(err) => State {
-            error: Some(err.to_string()),
-            column_visible: default_column_visibility(),
-            ..Default::default()
+        None => Form {
+            terms: ledger_rules::terms_label(30),
+            status: "Active".into(),
+            credit: "0".into(),
+            opening: "0".into(),
+            ..Form::default()
         },
     }
 }
 
+/// The days a terms name stands for (`Net 30` → 30; anything else 0).
+fn terms_days(label: &str) -> i32 {
+    label.split_whitespace().last().and_then(|n| n.parse().ok()).unwrap_or(0)
+}
+
+fn blank_to_none(value: &str) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_string())
+}
+
+/// Checks the form and builds the vendor it describes, or lists what is
+/// wrong (the artifact's `editDlg` rules: a name and a phone are required,
+/// the name is unique, the email looks like one, the numbers are not
+/// negative).
+fn vendor_from(form: &Form, existing: &[Vendor], company_id: i64) -> Result<Vendor, Vec<String>> {
+    let mut errors = Vec::new();
+    let name = form.name.trim();
+    if name.is_empty() {
+        errors.push("Name is required.".to_string());
+    } else if existing.iter().any(|c| c.id != form.id && c.name.trim().eq_ignore_ascii_case(name)) {
+        errors.push("A vendor with this name already exists.".to_string());
+    }
+    if form.phone.trim().is_empty() {
+        errors.push("Phone is required.".to_string());
+    }
+    let email = form.email.trim();
+    if !email.is_empty() && !(email.contains('@') && email.rsplit('@').next().is_some_and(|d| d.contains('.'))) {
+        errors.push("Enter a valid email address.".to_string());
+    }
+    let number = |label: &str, value: &str, errors: &mut Vec<String>| -> Decimal {
+        match value.trim() {
+            "" => Decimal::ZERO,
+            v => v.parse::<Decimal>().unwrap_or_else(|_| {
+                errors.push(format!("{label} must be a number."));
+                Decimal::ZERO
+            }),
+        }
+    };
+    let credit = number("Credit Limit", &form.credit, &mut errors);
+    let opening = number("Opening Balance", &form.opening, &mut errors);
+    if credit < Decimal::ZERO {
+        errors.push("Credit limit cannot be negative.".to_string());
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    let mut vendor = existing
+        .iter()
+        .find(|c| c.id.is_some() && c.id == form.id)
+        .cloned()
+        .unwrap_or_else(|| Vendor::new(company_id, name));
+    vendor.name = name.to_string();
+    vendor.company_name = blank_to_none(&form.company);
+    vendor.contact_person = blank_to_none(&form.contact);
+    vendor.phone = blank_to_none(&form.phone);
+    vendor.email = blank_to_none(&form.email);
+    vendor.mailing_address = blank_to_none(&form.address.text());
+    vendor.tax_id = blank_to_none(&form.ntn);
+    vendor.payment_terms_days = terms_days(&form.terms);
+    vendor.is_active = form.status != "Archived";
+    vendor.credit_limit = credit;
+    vendor.opening_balance = opening;
+    vendor.notes = blank_to_none(&form.notes.text());
+    vendor.validate().map_err(|e| vec![e.to_string()])?;
+    Ok(vendor)
+}
+
 pub fn update(state: &mut State, message: Message, ctx: &Ctx) {
-    let form = &mut state.form;
     match message {
-        Message::NameChanged(value) => form.name = value,
-        Message::CompanyNameChanged(value) => form.company_name = value,
-        Message::EmailChanged(value) => form.email = value,
-        Message::PhoneChanged(value) => form.phone = value,
-        Message::TaxIdChanged(value) => form.tax_id = value,
-        Message::VendorTypeChanged(value) => form.vendor_type = value,
-        Message::VendorTypeFilterChanged(value) => {
-            state.vendor_type_filter = value;
-            state.page = 0;
+        Message::Open(id) => {
+            state.drawer = Some(id);
+            state.drawer_tab = 0;
+            state.message = None;
+            state.error = None;
         }
-        Message::StatusChanged(value) => form.status = value,
-        Message::PaymentTermsChanged(value) => form.payment_terms = value,
-        Message::WebsiteChanged(value) => form.website = value,
-        Message::MailingAddressChanged(value) => form.mailing_address = value,
-        Message::ShippingAddressChanged(value) => form.shipping_address = value,
-        Message::PaymentMethodChanged(value) => form.payment_method = value,
-        Message::DescriptionEdited(action) => form.description.perform(action),
-        Message::CustomFieldAdded => form.custom_fields.push(CustomField::default()),
-        Message::CustomFieldNameChanged(index, value) => {
-            if let Some(field) = form.custom_fields.get_mut(index) {
-                field.name = value;
-            }
+        Message::CloseDrawer => state.drawer = None,
+        Message::DrawerTab(i) => state.drawer_tab = i.min(DRAWER_TABS.len() - 1),
+        Message::NextDrawerTab => state.drawer_tab = (state.drawer_tab + 1) % DRAWER_TABS.len(),
+        Message::OpenPreview(id) => {
+            state.drawer = None;
+            state.form = None;
+            state.preview = Some(id);
+            state.preview_tab = 0;
+            state.preview_menu = false;
+            state.docs = sales_documents(ctx);
+            state.trial_balance = AccountingRepository::new(ctx.db.clone())
+                .trial_balance_as_of(ctx.company_id, state.today())
+                .map(|tb| tb.lines)
+                .unwrap_or_default();
         }
-        Message::CustomFieldValueChanged(index, value) => {
-            if let Some(field) = form.custom_fields.get_mut(index) {
-                field.value = value;
-            }
+        Message::ClosePreview => {
+            state.preview = None;
+            state.preview_menu = false;
         }
-        Message::CustomFieldRemoved(index) => {
-            if index < form.custom_fields.len() {
-                form.custom_fields.remove(index);
-            }
+        Message::PreviewTab(i) => {
+            state.preview_tab = i.min(PREVIEW_TABS.len() - 1);
+            state.preview_menu = false;
         }
-        Message::AddAttachment => {
-            if let Some(path) = rfd::FileDialog::new().pick_file() {
-                attach_file(state, ctx, &path);
-            }
+        Message::TogglePreviewMenu => state.preview_menu = !state.preview_menu,
+        Message::Copy(_) | Message::OpenDocument(_) => {}
+        Message::OpenForm(id) => {
+            state.drawer = None;
+            state.preview_menu = false;
+            state.form = Some(form_of(id.and_then(|id| state.vendor(id))));
+            state.form_tab = 0;
         }
-        Message::AttachmentRenameStarted(index) => {
-            form.renaming = form
-                .attachments
-                .get(index)
-                .map(|attachment| (index, attachment.display_name.clone()));
-        }
-        Message::AttachmentRenameChanged(value) => {
-            if let Some((_, draft)) = &mut form.renaming {
-                *draft = value;
-            }
-        }
-        Message::AttachmentRenameDone => {
-            if let Some((index, draft)) = form.renaming.take() {
-                let draft = draft.trim();
-                if let (Some(attachment), false) =
-                    (form.attachments.get_mut(index), draft.is_empty())
-                {
-                    attachment.display_name = draft.to_string();
+        Message::CloseForm => state.form = None,
+        Message::FormTab(i) => state.form_tab = i.min(FORM_TABS.len() - 1),
+        Message::NextFormTab => state.form_tab = (state.form_tab + 1) % FORM_TABS.len(),
+        Message::FormField(field, value) => {
+            if let Some(form) = &mut state.form {
+                match field {
+                    FormField::Name => form.name = value,
+                    FormField::Company => form.company = value,
+                    FormField::Contact => form.contact = value,
+                    FormField::Phone => form.phone = value,
+                    FormField::Email => form.email = value,
+                    FormField::Address | FormField::Notes => {}
+                    FormField::Ntn => form.ntn = value,
+                    FormField::Terms => form.terms = value,
+                    FormField::Status => form.status = value,
+                    FormField::Credit => form.credit = value,
+                    FormField::Opening => form.opening = value,
                 }
             }
         }
-        Message::AttachmentRemoved(index) => {
-            if index < form.attachments.len() {
-                form.attachments.remove(index);
-                form.renaming = None;
+        Message::FormEdit(field, action) => {
+            if let Some(form) = &mut state.form {
+                match field {
+                    FormField::Address => form.address.perform(action),
+                    FormField::Notes => form.notes.perform(action),
+                    _ => {}
+                }
             }
         }
-        Message::FormTabChanged(index) => form.tab = index.min(VENDOR_FORM_TABS.len() - 1),
-        Message::Preview => {
-            state.show_preview = !state.show_preview;
-            if state.show_preview {
-                refresh_ledger(state, ctx);
-            }
+        Message::Save => save(state, ctx),
+        Message::SetActive(id, active) => {
+            state.selected = HashSet::from([id]);
+            set_selected_active(state, ctx, active);
+            state.selected.clear();
         }
-        Message::PreviewTabChanged(index) => state.preview_tab = index.min(PREVIEW_TABS.len() - 1),
-        Message::PreviewSectionToggled(section) => {
-            if !state.collapsed_sections.remove(&section) {
-                state.collapsed_sections.insert(section);
-            }
+        Message::AskDelete(ids) => {
+            state.drawer = None;
+            state.confirm_delete = ids;
         }
-        Message::ToggleLedgerOrder => state.ledger_newest_first = !state.ledger_newest_first,
-        Message::OpenForm => {
-            state.message = None;
-            state.error = None;
-            state.editing_id = None;
-            state.form = VendorForm::new_vendor(reference_code::generate_code("VEND"));
-            state.form_open = true;
-            state.show_preview = false;
-        }
-        Message::Create => save(state, ctx),
-        Message::EditRow(id) => {
-            state.message = None;
-            state.error = None;
-            if let Some(vendor) = state.vendors.iter().find(|v| v.id == Some(id)) {
-                state.form = VendorForm::from_vendor(vendor);
-                state.editing_id = Some(id);
-                state.form_open = true;
-                state.show_preview = false;
-            }
-        }
-        Message::CancelEdit => {
-            close_form(state);
-            state.error = None;
-        }
+        Message::CancelDelete => state.confirm_delete.clear(),
+        Message::ConfirmDelete => delete(state, ctx),
         Message::RowSelected(id, checked) => {
             if checked {
                 state.selected.insert(id);
@@ -377,45 +448,10 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx) {
                 }
             }
         }
-        Message::ClearSelection => state.selected.clear(),
-        Message::BulkDelete => {
-            state.message = None;
-            state.error = None;
-            let service = PartyService::new(ctx.db.clone());
-            let mut deleted = 0;
-            let mut failures = Vec::new();
-            for id in state.selected.clone() {
-                match service.delete_vendor(id) {
-                    Ok(()) => {
-                        deleted += 1;
-                        state.vendors.retain(|v| v.id != Some(id));
-                        state.selected.remove(&id);
-                    }
-                    Err(err) => failures.push(format!("vendor #{id}: {err}")),
-                }
-            }
-            if !failures.is_empty() {
-                state.error = Some(format!(
-                    "Deleted {deleted}; {} could not be deleted -- {}",
-                    failures.len(),
-                    failures.join("; ")
-                ));
-            } else if deleted > 0 {
-                state.message = Some(format!("Deleted {deleted} vendor(s)."));
-            }
-        }
         Message::BulkArchive => set_selected_active(state, ctx, false),
         Message::BulkRestore => set_selected_active(state, ctx, true),
         Message::PageSizeChanged(size) => {
             state.page_size = size;
-            state.page = 0;
-        }
-        Message::SortBy(column) => {
-            state.sort = match state.sort {
-                Some((current, true)) if current == column => Some((column, false)),
-                Some((current, false)) if current == column => None,
-                _ => Some((column, true)),
-            };
             state.page = 0;
         }
         Message::PrevPage => state.page = state.page.saturating_sub(1),
@@ -432,142 +468,78 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx) {
         Message::ResetAll => {
             state.search.clear();
             state.status_filter = StatusFilter::All;
-            state.vendor_type_filter = "All".into();
             state.page = 0;
         }
         Message::ToggleColumns => state.columns_open = !state.columns_open,
         Message::ColumnToggled(index) => {
-            if let Some(&column) = VENDOR_OPTIONAL_COLUMNS.get(index) {
-                if state.column_visible.len() != VENDOR_HEADERS.len() {
-                    state.column_visible = default_column_visibility();
-                }
-                let was_visible = column_visible(state, column);
-                state.column_visible[column] = !was_visible;
+            let mut visible = state.visible();
+            if let Some(v) = visible.get_mut(index) {
+                *v = !*v;
             }
+            state.column_visible = visible;
         }
-        Message::SelectAllColumns => set_optional_columns(state, true),
-        Message::DeselectAllColumns => set_optional_columns(state, false),
-        Message::ResetColumns => state.column_visible = default_column_visibility(),
+        Message::SelectAllColumns => state.column_visible = vec![true; COLUMN_LABELS.len()],
+        Message::DeselectAllColumns => state.column_visible = vec![false; COLUMN_LABELS.len()],
+        Message::ResetColumns => state.column_visible = default_visible(),
     }
 }
 
-/// Creates the vendor from the form, or saves the form over the vendor
-/// being edited, then closes the form.
 fn save(state: &mut State, ctx: &Ctx) {
-    state.message = None;
-    state.error = None;
-    let Ok(payment_terms_days) = state.form.payment_terms.trim().parse::<i32>() else {
-        state.error = Some("Payment terms must be a whole number of days.".into());
-        return;
-    };
-    let base = match state.editing_id {
-        Some(id) => match state.vendors.iter().find(|v| v.id == Some(id)) {
-            Some(existing) => existing.clone(),
-            None => {
-                state.error = Some("that vendor no longer exists".into());
-                state.editing_id = None;
-                return;
+    let Some(form) = state.form.clone() else { return };
+    let vendor = match vendor_from(&form, &state.vendors, ctx.company_id) {
+        Ok(vendor) => vendor,
+        Err(errors) => {
+            if let Some(f) = &mut state.form {
+                f.errors = errors;
             }
-        },
-        None => {
-            let mut vendor = Vendor::new(ctx.company_id, "");
-            if !state.form.reference_code.is_empty() {
-                vendor.reference_code = Some(state.form.reference_code.clone());
-            }
-            vendor
+            return;
         }
     };
-    let vendor = state.form.apply(base, payment_terms_days);
-    if let Err(err) = vendor.validate() {
-        state.error = Some(err.to_string());
-        return;
-    }
     let service = PartyService::new(ctx.db.clone());
-    let saved = match vendor.id {
+    let result = match vendor.id {
         Some(id) => service.update_vendor(&vendor).map(|()| {
-            if let Some(slot) = state.vendors.iter_mut().find(|v| v.id == Some(id)) {
-                *slot = vendor;
+            if let Some(slot) = state.vendors.iter_mut().find(|c| c.id == Some(id)) {
+                *slot = vendor.clone();
             }
-            state.message = Some("Saved changes.".into());
         }),
-        None => service
-            .create_vendor(&vendor)
-            .map(|created| state.vendors.push(created)),
+        None => service.create_vendor(&vendor).map(|created| state.vendors.push(created)),
     };
-    match saved {
-        Ok(()) => close_form(state),
-        Err(err) => state.error = Some(err.to_string()),
-    }
-}
-
-fn close_form(state: &mut State) {
-    state.editing_id = None;
-    state.form_open = false;
-    state.show_preview = false;
-    state.form = VendorForm::default();
-}
-
-/// Copies `source` into the uploads directory and lists it on the form;
-/// saving the vendor stores the link.
-fn attach_file(state: &mut State, ctx: &Ctx, source: &Path) {
-    let display_name = source
-        .file_name()
-        .map(|name| name.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let file_name = format!(
-        "{}-{}-{display_name}",
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default(),
-        state.form.attachments.len()
-    );
-    match std::fs::copy(source, ctx.upload_path(&file_name)) {
-        Ok(size_bytes) => {
-            state.form.attachments.push(VendorAttachment {
-                file_name,
-                display_name,
-                size_bytes,
-            });
-            state.message = Some("Attachment added; save the vendor to keep it.".into());
-        }
-        Err(err) => state.error = Some(format!("could not attach {}: {err}", source.display())),
-    }
-}
-
-/// Writes the filtered (or, when any are selected, the selected) vendors
-/// to `vendors_export.csv`.
-fn export_csv(state: &mut State, ctx: &Ctx) {
-    state.message = None;
-    state.error = None;
-    let query = state.search.trim().to_lowercase();
-    let selected: Vec<&Vendor> = if state.selected.is_empty() {
-        state
-            .vendors
-            .iter()
-            .filter(|v| matches_filters(v, &query, state.status_filter, &state.vendor_type_filter))
-            .collect()
-    } else {
-        state
-            .vendors
-            .iter()
-            .filter(|v| state.selected.contains(&v.id.unwrap_or_default()))
-            .collect()
-    };
-    let rows: Vec<Vec<String>> = selected.iter().map(|v| export_row(v)).collect();
-    let path = ctx.export_path("vendors_export.csv");
-    match std::fs::write(&path, csv::export_csv(&export_headers(), &rows)) {
+    match result {
         Ok(()) => {
-            state.message = Some(format!(
-                "Exported {} vendor(s) to {}",
-                selected.len(),
-                path.display()
-            ))
+            state.message = Some(if form.id.is_some() { "Saved changes." } else { "Vendor added." }.into());
+            state.form = None;
         }
-        Err(err) => state.error = Some(err.to_string()),
+        Err(err) => {
+            if let Some(f) = &mut state.form {
+                f.errors = vec![err.to_string()];
+            }
+        }
     }
 }
 
-/// Archive (`active == false`) or restore (`true`) every selected
-/// vendor by flipping `is_active`; the selection is kept so the user can
-/// see what changed.
+fn delete(state: &mut State, ctx: &Ctx) {
+    let service = PartyService::new(ctx.db.clone());
+    let ids = std::mem::take(&mut state.confirm_delete);
+    let (mut deleted, mut failures) = (0, Vec::new());
+    for id in ids {
+        let name = state.vendor(id).map(|c| c.name.clone()).unwrap_or_default();
+        match service.delete_vendor(id) {
+            Ok(()) => {
+                deleted += 1;
+                state.vendors.retain(|c| c.id != Some(id));
+                state.selected.remove(&id);
+            }
+            Err(_) => failures.push(format!("{name}: it is used in documents")),
+        }
+    }
+    if failures.is_empty() {
+        state.message = Some(format!("Deleted {deleted} vendor(s)."));
+    } else {
+        state.error = Some(format!("Deleted {deleted}; {}", failures.join("; ")));
+    }
+}
+
+/// Archive (`active == false`) or restore (`true`) every selected vendor.
 fn set_selected_active(state: &mut State, ctx: &Ctx, active: bool) {
     state.message = None;
     state.error = None;
@@ -575,9 +547,7 @@ fn set_selected_active(state: &mut State, ctx: &Ctx, active: bool) {
     let mut changed = 0;
     let mut failures = Vec::new();
     for id in state.selected.clone() {
-        let Some(slot) = state.vendors.iter_mut().find(|r| r.id == Some(id)) else {
-            continue;
-        };
+        let Some(slot) = state.vendors.iter_mut().find(|r| r.id == Some(id)) else { continue };
         if slot.is_active == active {
             continue;
         }
@@ -592,975 +562,694 @@ fn set_selected_active(state: &mut State, ctx: &Ctx, active: bool) {
         }
     }
     let verb = if active { "Restored" } else { "Archived" };
-    if !failures.is_empty() {
-        state.error = Some(format!(
-            "{verb} {changed}; {} failed -- {}",
-            failures.len(),
-            failures.join("; ")
-        ));
-    } else {
+    if failures.is_empty() {
         state.message = Some(format!("{verb} {changed} vendor(s)."));
+    } else {
+        state.error = Some(format!("{verb} {changed}; {} failed -- {}", failures.len(), failures.join("; ")));
     }
 }
 
-fn column_visible(state: &State, column: usize) -> bool {
-    if column >= VENDOR_HEADERS.len() {
-        return false;
-    }
-    if column == COL_SELECT || VENDOR_ALWAYS_SELECTED.contains(&column) {
-        return true;
-    }
-    state
-        .column_visible
-        .get(column)
-        .copied()
-        .unwrap_or_else(|| VENDOR_VISIBLE_COLUMNS.contains(&column))
-}
-
-/// The data columns (after the serial number and select box) shown now.
-fn visible_columns(state: &State) -> Vec<usize> {
-    (FIRST_DATA_COLUMN..VENDOR_HEADERS.len())
-        .filter(|column| column_visible(state, *column))
-        .collect()
-}
-
-fn optional_column_visibility(state: &State) -> Vec<bool> {
-    VENDOR_OPTIONAL_COLUMNS
-        .iter()
-        .map(|column| column_visible(state, *column))
-        .collect()
-}
-
-fn set_optional_columns(state: &mut State, visible: bool) {
-    state.column_visible = default_column_visibility();
-    for column in VENDOR_OPTIONAL_COLUMNS {
-        state.column_visible[column] = visible;
-    }
-}
-
-fn matches_filters(vendor: &Vendor, query: &str, status: StatusFilter, vendor_type: &str) -> bool {
-    let contains = |value: &Option<String>| {
-        value
-            .as_deref()
-            .unwrap_or_default()
-            .to_lowercase()
-            .contains(query)
+fn export_csv(state: &mut State, ctx: &Ctx) {
+    state.message = None;
+    state.error = None;
+    let chosen: Vec<&Vendor> = if state.selected.is_empty() {
+        filtered(state)
+    } else {
+        state.vendors.iter().filter(|c| c.id.is_some_and(|id| state.selected.contains(&id))).collect()
     };
-    status.matches(vendor.is_active)
-        && (vendor_type.is_empty() || vendor_type == "All" || vendor.vendor_type == vendor_type)
-        && (query.is_empty()
-            || vendor.name.to_lowercase().contains(query)
-            || contains(&vendor.company_name)
-            || contains(&vendor.email)
-            || contains(&vendor.website)
-            || contains(&vendor.mailing_address)
-            || contains(&vendor.shipping_address)
-            || contains(&vendor.description))
+    let rows: Vec<Vec<String>> = chosen.iter().map(|c| (0..COLUMN_LABELS.len()).map(|col| cell_text(state, c, col)).collect()).collect();
+    let path = ctx.export_path("vendors_export.csv");
+    match std::fs::write(&path, csv::export_csv(&COLUMN_LABELS, &rows)) {
+        Ok(()) => state.message = Some(format!("Exported {} vendor(s) to {}", chosen.len(), path.display())),
+        Err(err) => state.error = Some(err.to_string()),
+    }
+}
+
+/// The vendors passing the tab and the search (artifact `hay`: every text
+/// column).
+fn filtered(state: &State) -> Vec<&Vendor> {
+    let query = state.search.trim().to_lowercase();
+    state
+        .vendors
+        .iter()
+        .filter(|c| state.status_filter.matches(c.is_active))
+        .filter(|c| {
+            query.is_empty()
+                || (0..COL_DEBIT).any(|col| cell_text(state, c, col).to_lowercase().contains(&query))
+        })
+        .collect()
+}
+
+/// What a column shows for a vendor.
+fn cell_text(state: &State, c: &Vendor, col: usize) -> String {
+    let dash = |v: &Option<String>| v.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "—".to_string());
+    let balance = || state.balance(c);
+    match col {
+        0 => Side::Vendor.display_id(c.id.unwrap_or_default()),
+        1 => c.name.clone(),
+        2 => c.company_name.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| c.name.clone()),
+        3 => dash(&c.phone),
+        4 => dash(&c.email),
+        5 => dash(&c.mailing_address),
+        COL_DEBIT => money(&balance().dr.to_string()),
+        COL_CREDIT => money(&balance().cr.to_string()),
+        COL_NET => money(&balance().net().to_string()),
+        COL_STATUS => if c.is_active { "Active" } else { "Archived" }.to_string(),
+        10 => dash(&c.contact_person),
+        11 => dash(&c.tax_id),
+        12 => ledger_rules::terms_label(c.payment_terms_days),
+        COL_CREDIT_LIMIT => money(&c.credit_limit.to_string()),
+        _ => c.created_on.map(|d| d.to_string()).unwrap_or_else(|| "—".to_string()),
+    }
+}
+
+/// The page's gutter: the crumb above already leaves the top margin.
+fn page_padding() -> iced::Padding {
+    iced::Padding { top: 0.0, right: spacing::page_gutter(), bottom: spacing::page_gutter(), left: spacing::page_gutter() }
 }
 
 const TITLE: &str = "Vendors";
+const SUBTITLE: &str = "Suppliers you buy from.";
 
-fn column_width(column: usize) -> f32 {
-    match column {
-        COL_VENDOR_ID => 140.0,
-        COL_VENDOR_NAME => 220.0,
-        COL_COMPANY_NAME => 180.0,
-        COL_PHONE => 120.0,
-        COL_EMAIL => 220.0,
-        COL_WEBSITE => 180.0,
-        COL_MAILING_ADDRESS | COL_SHIPPING_ADDRESS => 200.0,
-        COL_PAYMENT_TERMS => 120.0,
-        COL_DEBIT | COL_CREDIT => 100.0,
-        COL_BALANCE => 110.0,
-        COL_PAYMENT_METHOD | COL_ATTACHMENTS => 140.0,
-        COL_DESCRIPTION => 200.0,
-        COL_STATUS => 100.0,
-        COL_CREATE_TIMESTAMP | COL_MODIFIED_TIMESTAMP => 180.0,
-        COL_CUSTOM_FIELDS => 160.0,
-        _ => 68.0,
+pub fn view(state: &State, theme: Theme) -> Element<'_, Message> {
+    if let Some(id) = state.preview {
+        if let Some(vendor) = state.vendor(id) {
+            return preview_page(state, vendor, theme);
+        }
     }
+    list(state, theme)
 }
 
-/// The header label of `column`: sorts by it when pressed.
-fn column_label(
-    sort: Option<(usize, bool)>,
+/// Same as [`view`]; the sidebar names the page, so the section switcher is
+/// not shown.
+pub fn page_header_view_with_switcher<'a, ParentMessage: Clone + 'a>(
+    state: &'a State,
     theme: Theme,
-    column: usize,
-    width: Length,
-) -> Element<'static, Message> {
-    table_style::sort_header(
-        theme,
-        VENDOR_HEADERS[column],
-        sort_of(sort, column),
-        width,
-        Message::SortBy(column),
-    )
+    switcher: Element<'a, ParentMessage>,
+    wrap: impl Fn(Message) -> ParentMessage + 'a,
+) -> Element<'a, ParentMessage> {
+    let _ = switcher;
+    view(state, theme).map(wrap)
 }
 
-/// Horizontal geometry of the table: the fixed width of every shown
-/// column plus how much the "Vendor Name" column grows so the table
-/// fills the card when the columns would otherwise fall short of it.
-struct TableLayout {
-    row_width: f32,
-    name_extra: f32,
-}
-
-impl TableLayout {
-    /// Width of the header and of every row, edge padding included.
-    fn total_width(&self) -> f32 {
-        self.row_width + spacing::MD * 2.0
-    }
-
-    fn cell(&self, column: usize) -> Length {
-        let extra = if column == COL_VENDOR_NAME {
-            self.name_extra
-        } else {
-            0.0
-        };
-        Length::Fixed(column_width(column) + extra)
-    }
-}
-
-fn table_layout(state: &State, available: f32) -> TableLayout {
-    let columns = visible_columns(state);
-    let field_width: f32 = columns.iter().map(|column| column_width(*column)).sum();
-    let field_count = columns.len() as f32;
-    let row_width = column_width(COL_SERIAL)
-        + spacing::SELECT_COLUMN_WIDTH
-        + spacing::ACTION_COLUMN_WIDTH
-        + field_width
-        + spacing::MD * (field_count + 2.0);
-    let fixed_total = row_width + spacing::MD * 2.0;
-    TableLayout {
-        row_width,
-        name_extra: (available - fixed_total).max(0.0),
-    }
-}
-
-/// How the page's width is shared between the table card and the side
-/// panel; `None` means that part is not shown.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct PageSplit {
-    card: Option<f32>,
-    panel: Option<f32>,
-}
-
-/// Wide and medium pages show the card beside the panel (the panel never
-/// narrower than `PANEL_MIN_WIDTH`); a narrow page shows only one of them,
-/// the panel replacing the card while it is open.
-fn page_split(inner: f32, panel_open: bool) -> PageSplit {
-    let class = spacing::layout_class(inner);
-    match (panel_open, class) {
-        (false, _) => PageSplit {
-            card: Some(inner),
-            panel: None,
-        },
-        (true, spacing::LayoutClass::Narrow) => PageSplit {
-            card: None,
-            panel: Some(inner),
-        },
-        (true, class) => {
-            let share = if class == spacing::LayoutClass::Wide {
-                spacing::PANEL_WIDE_SHARE
-            } else {
-                spacing::PANEL_MEDIUM_SHARE
-            };
-            let panel = (inner * share).max(spacing::PANEL_MIN_WIDTH);
-            PageSplit {
-                card: Some((inner - panel - spacing::SPACE_20).max(0.0)),
-                panel: Some(panel),
-            }
-        }
-    }
-}
-
-/// The filtered rows and paging numbers behind the table and its footer.
-struct VendorPage<'a> {
-    rows: Vec<&'a Vendor>,
-    total: usize,
-    pages: usize,
-    page: usize,
-    size: usize,
-}
-
-fn vendor_page(state: &State) -> VendorPage<'_> {
-    let query = state.search.trim().to_lowercase();
-    let vendor_type = if state.vendor_type_filter.is_empty() {
-        "All"
-    } else {
-        state.vendor_type_filter.as_str()
-    };
-    let mut filtered: Vec<&Vendor> = state
-        .vendors
-        .iter()
-        .filter(|vendor| matches_filters(vendor, &query, state.status_filter, vendor_type))
-        .collect();
-    // Default order (no header chosen, or S.No) is by vendor id.
-    filtered.sort_by_key(|vendor| vendor.id);
-    if let Some((column, ascending)) = state.sort {
-        // S.No is the id order, so only its direction matters.
-        if column == COL_SERIAL {
-            if !ascending {
-                filtered.reverse();
-            }
-        } else {
-            filtered.sort_by(|a, b| {
-                let order = compare_by_column(a, b, column);
-                if ascending {
-                    order
-                } else {
-                    order.reverse()
-                }
-            });
-        }
-    }
-    let total = filtered.len();
+fn list(state: &State, theme: Theme) -> Element<'_, Message> {
+    let found = filtered(state);
+    let total = found.len();
     let size = state.rows_per_page();
     let pages = total.div_ceil(size).max(1);
     let page = state.page.min(pages - 1);
-    let rows = filtered.into_iter().skip(page * size).take(size).collect();
-    VendorPage {
-        rows,
-        total,
-        pages,
-        page,
-        size,
-    }
-}
+    let visible: Vec<&Vendor> = found.iter().skip(page * size).take(size).copied().collect();
+    let visible_columns = state.visible();
 
-/// The light header row above the rows: tri-state box and column labels,
-/// padded exactly like a row so every label sits over its cells.
-fn table_header(
-    state: &State,
-    theme: Theme,
-    check: CheckState,
-    on_toggle: Message,
-    layout: &TableLayout,
-) -> Element<'static, Message> {
-    let mut header = row![
-        container(column_label(state.sort, theme, COL_SERIAL, Length::Shrink))
-            .width(layout.cell(COL_SERIAL))
-            .align_x(iced::alignment::Horizontal::Center),
-        container(checkbox_style::select_box(theme, check, on_toggle))
-            .width(Length::Fixed(spacing::SELECT_COLUMN_WIDTH)),
-    ]
-    .spacing(spacing::MD)
-    .align_y(Alignment::Center);
-    for column in visible_columns(state) {
-        header = header.push(column_label(state.sort, theme, column, layout.cell(column)));
-    }
-    header = header.push(Space::with_width(Length::Fixed(
-        spacing::ACTION_COLUMN_WIDTH,
-    )));
-    container(header)
-        .padding([spacing::SPACE_10, spacing::MD])
-        .width(Length::Fixed(layout.total_width()))
-        .style(table_style::header_row(theme, 0.0))
-        .into()
-}
-
-/// One table row: select box, the visible cells, status pill and the
-/// edit button; the whole row opens the detail panel.
-fn vendor_row(
-    theme: Theme,
-    vendor: &Vendor,
-    serial_number: usize,
-    layout: &TableLayout,
-    selected: bool,
-    highlighted: bool,
-    columns: &[usize],
-) -> Element<'static, Message> {
-    let id = vendor.id.unwrap_or_default();
-    let mut cells = row![
-        container(text(serial_number.to_string()).size(typography::body()))
-            .width(layout.cell(COL_SERIAL))
-            .align_x(iced::alignment::Horizontal::Center),
-        container(checkbox_style::select_box(
-            theme,
-            if selected {
-                CheckState::Checked
-            } else {
-                CheckState::Unchecked
-            },
-            Message::RowSelected(id, !selected),
-        ))
-        .width(Length::Fixed(spacing::SELECT_COLUMN_WIDTH)),
-    ]
-    .spacing(spacing::MD)
-    .height(Length::Fixed(spacing::table_row_height()))
-    .align_y(Alignment::Center);
-    for &column in columns {
-        let cell: Element<'static, Message> = match column {
-            COL_VENDOR_NAME => labels::strong(theme, vendor.name.clone(), typography::label())
-                .wrapping(Wrapping::None)
-                .into(),
-            COL_STATUS => {
-                let (label, tone) = if vendor.is_active {
-                    ("Active", BadgeTone::Positive)
-                } else {
-                    ("Archived", BadgeTone::Neutral)
-                };
-                badges::status_pill(theme, label, tone)
-            }
-            _ => labels::muted(
-                theme,
-                vendor_column_value(vendor, column),
-                typography::body(),
-            )
-            .wrapping(Wrapping::None)
-            .into(),
-        };
-        cells = cells.push(container(cell).width(layout.cell(column)).clip(true));
-    }
-    cells = cells.push(
-        container(button_style::icon_tool(
-            theme,
-            icons::EDIT,
-            "Edit",
-            Message::EditRow(id),
-            false,
-        ))
-        .width(Length::Fixed(spacing::ACTION_COLUMN_WIDTH))
-        .align_x(iced::alignment::Horizontal::Right),
-    );
-    button(cells)
-        .padding([0.0, spacing::MD])
-        .width(Length::Fixed(layout.total_width()))
-        .style(table_style::row(theme, highlighted))
-        .on_press(Message::EditRow(id))
-        .into()
-}
-
-/// The vendor-type and status dropdowns, each showing its counts.
-fn filter_row(state: &State, theme: Theme) -> Element<'static, Message> {
-    let selected_vendor_type = if state.vendor_type_filter.is_empty() {
-        "All"
-    } else {
-        state.vendor_type_filter.as_str()
-    };
-    let vendor_type_options: Vec<(&'static str, usize, Message, bool)> = VENDOR_TYPE_OPTIONS
+    let columns: Vec<ColumnDef> = COLUMN_LABELS
         .iter()
-        .map(|&label| {
-            let count = if label == "All" {
-                state.vendors.len()
-            } else {
-                state
-                    .vendors
-                    .iter()
-                    .filter(|vendor| vendor.vendor_type == label)
-                    .count()
-            };
-            (
-                label,
-                count,
-                Message::VendorTypeFilterChanged(label.to_string()),
-                label == selected_vendor_type,
-            )
+        .enumerate()
+        .map(|(i, label)| {
+            let c = ColumnDef::new(label, Length::FillPortion(COLUMN_PORTIONS[i]));
+            if matches!(i, COL_DEBIT | COL_CREDIT | COL_NET | COL_CREDIT_LIMIT) { c.right() } else { c }
         })
         .collect();
-    let active_vendor_count = state
-        .vendors
+    let rows: Vec<Row> = visible
         .iter()
-        .filter(|vendor| vendor.is_active)
-        .count();
-    let status_options: Vec<(&'static str, usize, Message, bool)> = vec![
-        (
-            "All",
-            state.vendors.len(),
-            Message::StatusFilterChanged(StatusFilter::All),
-            state.status_filter == StatusFilter::All,
-        ),
-        (
-            "Active",
-            active_vendor_count,
-            Message::StatusFilterChanged(StatusFilter::Active),
-            state.status_filter == StatusFilter::Active,
-        ),
-        (
-            "Archived",
-            state.vendors.len() - active_vendor_count,
-            Message::StatusFilterChanged(StatusFilter::Inactive),
-            state.status_filter == StatusFilter::Inactive,
-        ),
-    ];
-    row![
-        dropdown::counted_filter(theme, "Vendor type", vendor_type_options),
-        dropdown::counted_filter(theme, VENDOR_HEADERS[COL_STATUS], status_options),
-    ]
-    .spacing(spacing::SPACE_12)
-    .align_y(Alignment::Center)
-    .into()
-}
-
-/// Reset, Columns and Export icon buttons.
-fn tool_buttons(theme: Theme) -> Element<'static, Message> {
-    row![
-        button_style::icon_tool(theme, icons::RESET, "Reset all", Message::ResetAll, true),
-        button_style::icon_tool(
-            theme,
-            icons::COLUMNS,
-            "Columns",
-            Message::ToggleColumns,
-            true
-        ),
-        button_style::icon_tool(
-            theme,
-            icons::EXPORT,
-            "Export CSV",
-            Message::BulkExportCsv,
-            true
-        ),
-    ]
-    .spacing(spacing::SPACE_12)
-    .align_y(Alignment::Center)
-    .into()
-}
-
-/// A labelled detail-form dropdown over `options`.
-fn select_field<'a>(
-    theme: Theme,
-    label: &'a str,
-    options: &'static [&'static str],
-    selected: &'a str,
-    on_select: fn(String) -> Message,
-) -> Element<'a, Message> {
-    forms::field_row(
+        .map(|c| {
+            let balance = state.balance(c);
+            let cells = (0..COLUMN_LABELS.len())
+                .map(|col| match col {
+                    0 => Cell::strong(cell_text(state, c, col)),
+                    COL_NET => Cell::money(cell_text(state, c, col), balance.net() < Decimal::ZERO),
+                    COL_DEBIT | COL_CREDIT | COL_CREDIT_LIMIT => Cell::money(cell_text(state, c, col), false),
+                    COL_STATUS => {
+                        if c.is_active {
+                            Cell::status("Active", BadgeTone::Positive)
+                        } else {
+                            Cell::status("Archived", BadgeTone::Neutral)
+                        }
+                    }
+                    _ => Cell::text(cell_text(state, c, col)),
+                })
+                .collect();
+            Row::new(cells).highlighted(state.drawer == c.id)
+        })
+        .collect();
+    let ids: Vec<i64> = visible.iter().map(|c| c.id.unwrap_or_default()).collect();
+    let flags: Vec<bool> = ids.iter().map(|id| state.selected.contains(id)).collect();
+    let (select_ids, row_ids, open_ids) = (ids.clone(), ids.clone(), ids.clone());
+    let table = data_table::view_flat(
         theme,
-        label,
-        dropdown::form_select(
-            theme,
-            options,
-            (!selected.is_empty()).then_some(selected),
-            move |value: &str| on_select(value.to_string()),
-        )
-        .placeholder(label)
-        .into(),
-    )
-}
+        columns,
+        &visible_columns,
+        rows,
+        Some(flags),
+        move |i, on| Message::RowSelected(row_ids[i], on),
+        move |on| Message::SelectAllChanged(select_ids.clone(), on),
+        move |i| Message::Open(open_ids[i]),
+        |_| Message::Open(0),
+    );
+    let footer = list_page::footer(list_page::Footer {
+        theme,
+        from: if total == 0 { 0 } else { page * size + 1 },
+        to: page * size + visible.len(),
+        total,
+        page,
+        pages,
+        page_size: size,
+        page_sizes: &PAGE_SIZES,
+        on_previous: Message::PrevPage,
+        on_next: Message::GoToPage(page + 1),
+        on_page_size: Box::new(Message::PageSizeChanged),
+    });
 
-/// A labelled detail-form text input bound to `value`.
-fn input_field<'a>(
-    theme: Theme,
-    label: &'a str,
-    value: &'a str,
-    on_input: fn(String) -> Message,
-) -> Element<'a, Message> {
-    forms::text_field(theme, label, text_input(label, value).on_input(on_input))
-}
+    let active = state.vendors.iter().filter(|c| c.is_active).count();
+    let bar = list_page::bar(list_page::Bar {
+        theme,
+        tabs: vec![
+            ("All".into(), Some(state.vendors.len())),
+            ("Active".into(), Some(active)),
+            ("Archived".into(), Some(state.vendors.len() - active)),
+        ],
+        active_tab: match state.status_filter {
+            StatusFilter::All => 0,
+            StatusFilter::Active => 1,
+            StatusFilter::Inactive => 2,
+        },
+        on_tab: Box::new(|i| {
+            Message::StatusFilterChanged(match i {
+                0 => StatusFilter::All,
+                1 => StatusFilter::Active,
+                _ => StatusFilter::Inactive,
+            })
+        }),
+        search: &state.search,
+        search_placeholder: "Search vendors...",
+        on_search: Box::new(Message::SearchChanged),
+        on_reset: Message::ResetAll,
+        on_columns: Message::ToggleColumns,
+        on_export: Message::BulkExportCsv,
+        add_label: "Add Vendor",
+        on_add: Message::OpenForm(None),
+        columns_button: true,
+        after_search: None,
+        leading_tools: Vec::new(),
+    });
 
-/// The fields of the active detail tab, in reading order.
-fn detail_fields(state: &State, theme: Theme) -> Vec<Element<'_, Message>> {
-    let form = &state.form;
-    let header = |column: usize| VENDOR_HEADERS[column];
-    match form.tab {
-        0 => vec![
-            forms::disabled_field(theme, header(COL_VENDOR_ID), &form.reference_code),
-            input_field(theme, "Vendor name", &form.name, Message::NameChanged),
-            input_field(
-                theme,
-                header(COL_COMPANY_NAME),
-                &form.company_name,
-                Message::CompanyNameChanged,
-            ),
-            select_field(
-                theme,
-                "Vendor type",
-                &VENDOR_TYPES,
-                &form.vendor_type,
-                Message::VendorTypeChanged,
-            ),
-        ],
-        1 => vec![
-            input_field(
-                theme,
-                "Phone (optional)",
-                &form.phone,
-                Message::PhoneChanged,
-            ),
-            input_field(
-                theme,
-                "Email (optional)",
-                &form.email,
-                Message::EmailChanged,
-            ),
-            input_field(
-                theme,
-                header(COL_WEBSITE),
-                &form.website,
-                Message::WebsiteChanged,
-            ),
-        ],
-        2 => vec![
-            input_field(
-                theme,
-                header(COL_MAILING_ADDRESS),
-                &form.mailing_address,
-                Message::MailingAddressChanged,
-            ),
-            input_field(
-                theme,
-                header(COL_SHIPPING_ADDRESS),
-                &form.shipping_address,
-                Message::ShippingAddressChanged,
-            ),
-        ],
-        3 => vec![
-            forms::text_field(
-                theme,
-                header(COL_PAYMENT_TERMS),
-                text_input("30", &form.payment_terms).on_input(Message::PaymentTermsChanged),
-            ),
-            select_field(
-                theme,
-                header(COL_PAYMENT_METHOD),
-                &VENDOR_PAYMENT_METHODS,
-                &form.payment_method,
-                Message::PaymentMethodChanged,
-            ),
-            input_field(
-                theme,
-                "Tax ID (optional)",
-                &form.tax_id,
-                Message::TaxIdChanged,
-            ),
-            forms::text_area_field(
-                theme,
-                header(COL_DESCRIPTION),
-                &form.description,
-                Message::DescriptionEdited,
-            ),
-            attachments_block(form, theme),
-        ],
-        4 => vec![
-            select_field(
-                theme,
-                header(COL_STATUS),
-                &VENDOR_STATUS_OPTIONS,
-                &form.status,
-                Message::StatusChanged,
-            ),
-            forms::disabled_field(theme, header(COL_CREATE_TIMESTAMP), "--"),
-            forms::disabled_field(theme, header(COL_MODIFIED_TIMESTAMP), "--"),
-        ],
-        _ => vec![forms::custom_fields(forms::CustomFields {
-            theme,
-            title: header(COL_CUSTOM_FIELDS),
-            fields: form
-                .custom_fields
-                .iter()
-                .map(|field| (field.name.as_str(), field.value.as_str()))
-                .collect(),
-            on_name: Message::CustomFieldNameChanged,
-            on_value: Message::CustomFieldValueChanged,
-            on_remove: Message::CustomFieldRemoved,
-            on_add: Message::CustomFieldAdded,
-        })],
+    let mut content = column![bar].spacing(spacing::SPACE_16);
+    if !state.selected.is_empty() {
+        let bulk = |label: &'static str| iced::widget::button(text(label).size(typography::label()).font(fonts::MEDIUM)).padding([spacing::SPACE_8, spacing::SPACE_14]);
+        content = content.push(
+            iced::widget::row![
+                text(format!("{} selected", state.selected.len())).size(typography::label()).color(theme.neutral_front()),
+                bulk("Archive Selected").style(button_style::neutral(theme)).on_press(Message::BulkArchive),
+                bulk("Restore Selected").style(button_style::neutral(theme)).on_press(Message::BulkRestore),
+                bulk("Delete Selected")
+                    .style(button_style::destructive(theme))
+                    .on_press(Message::AskDelete(state.selected.iter().copied().collect())),
+            ]
+            .spacing(spacing::SPACE_12)
+            .align_y(iced::Alignment::Center),
+        );
     }
-}
-
-/// The form's attached files with their Add, Rename and Remove buttons.
-fn attachments_block(form: &VendorForm, theme: Theme) -> Element<'_, Message> {
-    forms::attachments(forms::Attachments {
-        theme,
-        title: VENDOR_HEADERS[COL_ATTACHMENTS],
-        files: form
-            .attachments
-            .iter()
-            .map(|attachment| forms::AttachmentRow {
-                name: &attachment.display_name,
-                size_bytes: attachment.size_bytes,
-            })
-            .collect(),
-        renaming: form
-            .renaming
-            .as_ref()
-            .map(|(index, draft)| (*index, draft.as_str())),
-        on_add: Message::AddAttachment,
-        on_edit: Message::AttachmentRenameStarted,
-        on_rename: Message::AttachmentRenameChanged,
-        on_rename_done: Message::AttachmentRenameDone,
-        on_remove: Message::AttachmentRemoved,
-    })
-}
-
-/// The Vendor Details card: two field columns, Save/Close.
-fn detail_form(state: &State, theme: Theme) -> Element<'_, Message> {
-    let footer = row![
-        button_style::bold("Save", [spacing::SM, spacing::MD])
-            .style(button_style::mode(theme, true))
-            .on_press(Message::Create),
-        button_style::bold("Close", [spacing::SM, spacing::MD])
-            .style(button_style::outlined(theme, false))
-            .on_press(Message::CancelEdit),
-    ]
-    .spacing(spacing::SM)
-    .into();
-    let summary = column![
-        vendor_summary(state, theme),
-        vendor_live_preview(state, theme)
-    ]
-    .spacing(spacing::MD)
-    .width(Length::Fill);
-    forms::detail_panel(forms::DetailPanel {
-        theme,
-        title: "Vendor Details",
-        tab_labels: &VENDOR_FORM_TABS,
-        active_tab: state.form.tab,
-        on_select_tab: Message::FormTabChanged,
-        summary: Some(summary.into()),
-        content: forms::field_grid(detail_fields(state, theme), 1),
-        footer,
-        on_preview: Message::Preview,
-    })
-}
-
-/// Name, contact line and status pill at the top of the detail panel.
-fn vendor_summary(state: &State, theme: Theme) -> Element<'static, Message> {
-    let form = &state.form;
-    let name = if form.name.is_empty() {
-        "New Vendor".to_string()
-    } else {
-        form.name.clone()
-    };
-    let (status, tone) = if form.status == "Inactive" {
-        ("Archived", BadgeTone::Neutral)
-    } else {
-        ("Active", BadgeTone::Positive)
-    };
-    forms::summary_card(
-        theme,
-        name,
-        format!("{}  ·  {}", dash(&form.phone), dash(&form.email)),
-        badges::status_pill(theme, status, tone),
-    )
-}
-
-/// Live, read-only echo of Mailing Address, Payment Method and Description
-fn vendor_live_preview(state: &State, theme: Theme) -> Element<'static, Message> {
-    let form = &state.form;
-    let amount_card =
-        |label: &'static str, value: String, background: iced::Color, foreground: iced::Color| {
-            container(
-                column![
-                    text(label).size(typography::caption()).color(foreground),
-                    text(value).size(typography::body()).color(foreground),
-                ]
-                .spacing(spacing::SPACE_2)
-                .width(Length::Fill),
-            )
-            .padding(spacing::XS)
-            .width(Length::FillPortion(1))
-            .style(move |_iced_theme: &iced::Theme| container::Style {
-                background: Some(iced::Background::Color(background)),
-                border: iced::Border {
-                    radius: crate::frontend::components::states::RADIUS_MD.into(),
-                    ..iced::Border::default()
-                },
-                ..container::Style::default()
-            })
-            .into()
-        };
-    let card = |column: usize, value: String| {
-        forms::field_box(
+    if state.columns_open {
+        content = content.push(data_table::columns_panel(
             theme,
-            VENDOR_HEADERS[column],
-            text(dash(&value))
-                .size(typography::body())
-                .color(theme.neutral_font())
-                .into(),
-        )
-    };
-    let debit = state
-        .ledger
-        .as_ref()
-        .map_or(Decimal::ZERO, VendorLedger::total_debit);
-    let credit = state
-        .ledger
-        .as_ref()
-        .map_or(Decimal::ZERO, VendorLedger::total_credit);
-    forms::field_grid(
-        vec![
-            amount_card(
-                VENDOR_HEADERS[COL_DEBIT],
-                money(debit),
-                theme.positive_bg(),
-                theme.positive_front(),
-            ),
-            amount_card(
-                VENDOR_HEADERS[COL_CREDIT],
-                money(credit),
-                theme.negative_bg(),
-                theme.negative_front(),
-            ),
-            card(COL_MAILING_ADDRESS, form.mailing_address.clone()),
-            card(COL_PAYMENT_METHOD, form.payment_method.clone()),
-            card(COL_DESCRIPTION, form.description_text()),
-        ],
-        2,
-    )
-}
-
-/// The column picker in its own card.
-fn columns_card(state: &State, theme: Theme) -> Element<'_, Message> {
-    let optional_visibility = optional_column_visibility(state);
-    panels::side(
-        theme,
-        data_table::columns_panel(
-            theme,
-            &VENDOR_OPTIONAL_LABELS,
-            &optional_visibility,
+            &COLUMN_LABELS,
+            &visible_columns,
             Message::ColumnToggled,
             Message::SelectAllColumns,
             Message::DeselectAllColumns,
             Message::ResetColumns,
-        ),
-    )
-}
-
-/// Everything right of (or, when narrow, instead of) the table: the detail
-/// form and/or the column picker, with a Back button when it replaces the
-/// table.
-fn side_panel(
-    state: &State,
-    theme: Theme,
-    class: spacing::LayoutClass,
-    width: f32,
-) -> Element<'_, Message> {
-    let narrow = class == spacing::LayoutClass::Narrow;
-    let mut side = column![]
-        .spacing(spacing::SPACE_20)
-        .width(Length::Fixed(width))
-        .height(Length::Fill);
-    if narrow {
-        let close = if state.form_open {
-            Message::CancelEdit
-        } else {
-            Message::ToggleColumns
-        };
-        side = side.push(
-            button_style::icon_label(
-                icons::ARROW_LEFT,
-                "Back",
-                [spacing::SPACE_6, spacing::SPACE_14],
-            )
-            .style(button_style::outlined(theme, false))
-            .on_press(close),
-        );
-    }
-    if state.form_open {
-        side = side.push(detail_form(state, theme));
-    }
-    if state.columns_open {
-        side = side.push(columns_card(state, theme));
-    }
-    side.into()
-}
-
-/// Header, table and footer inside one card, `card_width` wide.
-fn vendor_card<'a, M: Clone + 'a>(
-    state: &'a State,
-    theme: Theme,
-    card_width: f32,
-    switcher: Option<Element<'a, M>>,
-    wrap: impl Fn(Message) -> M + Clone + 'a,
-) -> Element<'a, M> {
-    let lift = |element: Element<'a, Message>| element.map(wrap.clone());
-    let class = spacing::layout_class(card_width);
-    let vendors = vendor_page(state);
-
-    let mut titles =
-        row![labels::strong(theme, TITLE, typography::panel_title()).wrapping(Wrapping::None),]
-            .spacing(spacing::SPACE_12)
-            .align_y(Alignment::Center);
-    if let Some(switcher) = switcher {
-        titles = titles.push(switcher);
-    }
-    let title: Element<'a, M> = titles.into();
-    let add = lift(
-        button_style::icon_label(icons::ADD, "New Add", [spacing::SPACE_10, spacing::MD])
-            .style(button_style::mode(theme, true))
-            .on_press(Message::OpenForm)
-            .into(),
-    );
-    let header = toolbar::card_header(
-        class,
-        title,
-        lift(search::input(
-            theme,
-            "Search vendors by name or email",
-            &state.search,
-            Message::SearchChanged,
-        )),
-        lift(filter_row(state, theme)),
-        lift(tool_buttons(theme)),
-        add,
-    );
-
-    let row_ids: Vec<i64> = vendors
-        .rows
-        .iter()
-        .map(|v| v.id.unwrap_or_default())
-        .collect();
-    let selected_here = row_ids
-        .iter()
-        .filter(|id| state.selected.contains(id))
-        .count();
-    let check = CheckState::from_counts(selected_here, row_ids.len());
-    let toggle_all = Message::SelectAllChanged(row_ids, check != CheckState::Checked);
-    let layout = table_layout(
-        state,
-        card_width - spacing::SCROLLBAR_WIDTH - spacing::SPACE_2,
-    );
-    let table = table_area(state, theme, &vendors, check, toggle_all, &layout);
-
-    let mut body = column![lift(table)].height(Length::Fill);
-    if let Some(message) = &state.message {
-        body = body.push(lift(
-            container(text(message.clone()).color(theme.positive_front()))
-                .padding([spacing::SPACE_6, spacing::SPACE_20])
-                .into(),
         ));
+    }
+    content = content.push(list_page::card(theme, table, footer));
+    if let Some(message) = &state.message {
+        content = content.push(text(message.clone()).color(theme.positive_front()));
     }
     if let Some(error) = &state.error {
-        body = body.push(lift(
-            container(text(error.clone()).color(theme.negative_front()))
-                .padding([spacing::SPACE_6, spacing::SPACE_20])
-                .into(),
-        ));
+        content = content.push(text(error.clone()).color(theme.negative_front()));
     }
-    let footer = lift(pagination::footer(pagination::Footer {
-        theme,
-        class,
-        page: vendors.page,
-        pages: vendors.pages,
-        shown: vendors.rows.len(),
-        total: vendors.total,
-        page_size: vendors.size,
-        page_sizes: &PAGE_SIZES,
-        on_previous: Message::PrevPage,
-        on_page: Message::GoToPage,
-        on_page_size: Message::PageSizeChanged,
-    }));
-    panels::page_card(theme, header, body.into(), Some(footer))
-}
-
-/// Keeps the header fixed vertically while the rows scroll inside the
-/// card; the shared horizontal scroll keeps the header aligned with them.
-fn table_area(
-    state: &State,
-    theme: Theme,
-    vendors: &VendorPage<'_>,
-    check: CheckState,
-    toggle_all: Message,
-    layout: &TableLayout,
-) -> Element<'static, Message> {
-    let columns = visible_columns(state);
-    let header_row = table_header(state, theme, check, toggle_all, layout);
-    let mut rows = column![];
-    for (index, vendor) in vendors.rows.iter().enumerate() {
-        if index > 0 {
-            rows = rows.push(table_style::divider_line(theme));
-        }
-        let id = vendor.id.unwrap_or_default();
-        rows = rows.push(vendor_row(
-            theme,
-            vendor,
-            vendors.page * vendors.size + index + 1,
-            layout,
-            state.selected.contains(&id),
-            state.selected.contains(&id) || (state.form_open && state.editing_id == vendor.id),
-            &columns,
-        ));
-    }
-    let rows = scrollable(rows.width(Length::Fixed(layout.total_width())))
-        .direction(scrollbar::vertical())
-        .height(Length::Fill);
     scrollable(
-        container(
-            column![header_row, rows]
-                .width(Length::Fixed(layout.total_width()))
-                .spacing(spacing::SPACE_1)
-                .height(Length::Fill),
-        )
-        .width(Length::Fixed(layout.total_width()))
-        .height(Length::Shrink),
+        container(column![list_page::title_block(theme, TITLE, SUBTITLE), content].width(Length::Fill))
+            .padding(page_padding())
+            .width(Length::Fill),
     )
-    .direction(scrollable::Direction::Horizontal(scrollbar::bar()))
-    .width(Length::Fill)
     .height(Length::Fill)
     .into()
 }
 
-/// The whole Vendors page for a page area `width` wide.
-fn page<'a, M: Clone + 'a>(
-    state: &'a State,
-    theme: Theme,
-    width: f32,
-    switcher: Option<Element<'a, M>>,
-    wrap: impl Fn(Message) -> M + Clone + 'a,
-) -> Element<'a, M> {
-    let lift = |element: Element<'a, Message>| element.map(wrap.clone());
-    if state.show_preview {
-        let mut preview = column![];
-        if let Some(switcher) = switcher {
-            preview = preview.push(switcher);
-        }
-        return preview
-            .push(lift(vendor_preview(state, theme, width)))
-            .spacing(spacing::MD)
-            .padding(spacing::SPACE_20)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
-    }
-    let inner = (width - spacing::SPACE_20 * 2.0).max(0.0);
-    let class = spacing::layout_class(inner);
-    let split = page_split(inner, state.form_open || state.columns_open);
-    let mut main = row![].spacing(spacing::SPACE_20).height(Length::Fill);
-    if let Some(card_width) = split.card {
-        main = main.push(vendor_card(
-            state,
+// -- drawers and dialogs --------------------------------------------------
+
+/// The layer over the page: the delete question, the Add/Edit drawer or the
+/// record drawer, whichever is open.
+pub fn overlay(state: &State, theme: Theme) -> Option<Element<'_, Message>> {
+    if !state.confirm_delete.is_empty() {
+        let names: Vec<String> = state
+            .confirm_delete
+            .iter()
+            .filter_map(|id| state.vendor(*id).map(|c| c.name.clone()))
+            .collect();
+        let what = if names.len() == 1 { names[0].clone() } else { format!("{} vendors", names.len()) };
+        return Some(confirmation::dialog(
             theme,
-            card_width,
-            switcher,
-            wrap.clone(),
+            "Please confirm",
+            format!("Delete {what}? This cannot be undone."),
+            "Yes, delete",
+            true,
+            Message::ConfirmDelete,
+            Message::CancelDelete,
         ));
     }
-    if let Some(panel_width) = split.panel {
-        main = main.push(lift(side_panel(state, theme, class, panel_width)));
+    if let Some(form) = &state.form {
+        return Some(form_drawer(state, form, theme));
     }
-    container(main)
-        .padding(spacing::SPACE_20)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    let vendor = state.vendor(state.drawer?)?;
+    Some(details_drawer(state, vendor, theme))
 }
 
-pub fn view(state: &State, theme: Theme) -> Element<'_, Message> {
-    body(state, theme, || None, |message| message)
+fn details_drawer<'a>(state: &'a State, c: &'a Vendor, theme: Theme) -> Element<'a, Message> {
+    let id = c.id.unwrap_or_default();
+    let b = state.balance(c);
+    let tab = state.drawer_tab.min(DRAWER_TABS.len() - 1);
+    let tile = |label: &str, value: String, negative: bool| Tile {
+        icon: record_drawer::tile_icon(label),
+        label: label.to_string(),
+        value,
+        negative,
+    };
+    let tiles = match tab {
+        0 => vec![
+            tile("Debit", money(&b.dr.to_string()), false),
+            tile("Credit", money(&b.cr.to_string()), false),
+            tile("Net balance owed", money(&b.net().to_string()), false),
+            tile("Credit limit", money(&c.credit_limit.to_string()), false),
+            tile("Opening balance", money(&c.opening_balance.to_string()), false),
+            tile("Available limit", money(&b.available().to_string()), false),
+        ],
+        1 => vec![
+            tile("NTN", c.tax_id.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "—".into()), false),
+            tile("Payment terms", ledger_rules::terms_label(c.payment_terms_days), false),
+            tile("Company", cell_text(state, c, 2), false),
+        ],
+        _ => vec![tile("Notes", c.notes.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "No notes".into()), false)],
+    };
+    let created = c.created_on.map(|d| d.to_string()).unwrap_or_else(|| "—".into());
+    let address = c.mailing_address.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "—".into());
+    let phone = c.phone.clone().unwrap_or_default();
+    let mut actions = vec![
+        Action::new("Preview", ButtonKind::Primary, Message::OpenPreview(id)),
+        Action::new("Edit", ButtonKind::Outline, Message::OpenForm(Some(id))),
+    ];
+    actions.push(if c.is_active {
+        Action::new("Archive", ButtonKind::Outline, Message::SetActive(id, false))
+    } else {
+        Action::new("Restore", ButtonKind::Outline, Message::SetActive(id, true))
+    });
+    actions.push(Action::new("Delete", ButtonKind::Destructive, Message::AskDelete(vec![id])));
+    record_drawer::details(record_drawer::Details {
+        theme,
+        title: "Vendor Details".into(),
+        initials: ledger_rules::initials(&c.name),
+        name: c.name.clone(),
+        subtitle: format!("Vendor · {}", Side::Vendor.display_id(id)),
+        aside: vec![(icons::CALENDAR, created.clone()), (icons::FILE_PLAIN, address.clone())],
+        info_title: "Vendor Info".into(),
+        info: vec![
+            ("Vendor since".into(), created),
+            ("Mailing address".into(), address),
+            ("Contact person".into(), c.contact_person.clone().unwrap_or_default()),
+            ("Call".into(), phone),
+        ],
+        status: Some(if c.is_active { ("Active".into(), BadgeTone::Positive) } else { ("Archived".into(), BadgeTone::Neutral) }),
+        tabs: DRAWER_TABS.iter().map(|t| t.to_string()).collect(),
+        active_tab: tab,
+        on_tab: Box::new(Message::DrawerTab),
+        on_next: Message::NextDrawerTab,
+        tiles,
+        actions,
+        on_expand: Message::OpenPreview(id),
+        on_close: Message::CloseDrawer,
+    })
 }
 
-/// Same as [`view`], except the title sits inline with the switcher (a
-/// type-switcher dropdown, e.g. "Maintain"'s section picker) in the
-/// card header -- `wrap` converts this module's own `Message` into
-/// whatever the caller's `switcher` produces, so the two can share one
-/// `Element` tree despite having different message types. `switcher`
-/// builds a fresh dropdown each time the page is laid out.
-pub fn page_header_view_with_switcher<'a, ParentMessage: Clone + 'a>(
-    state: &'a State,
-    theme: Theme,
-    switcher: impl Fn() -> Element<'a, ParentMessage> + 'a,
-    wrap: impl Fn(Message) -> ParentMessage + Clone + 'a,
-) -> Element<'a, ParentMessage> {
-    body(state, theme, move || Some(switcher()), wrap)
+fn form_drawer<'a>(state: &'a State, form: &'a Form, theme: Theme) -> Element<'a, Message> {
+    let field = |label: &str, value: &str, kind: FieldKind<'a, Message>, wide: bool, required: bool, which: FormField| Field {
+        label: label.to_string(),
+        value: value.to_string(),
+        kind,
+        wide,
+        required,
+        on_input: Box::new(move |v| Message::FormField(which, v)),
+    };
+    let terms = dropdown::options_with(TERMS.iter().copied(), &form.terms);
+    let tab = state.form_tab.min(FORM_TABS.len() - 1);
+    let tab_fields = match tab {
+        0 => vec![
+            field("Credit Limit", &form.credit, FieldKind::Text, false, false, FormField::Credit),
+            field("Opening Balance", &form.opening, FieldKind::Text, false, false, FormField::Opening),
+        ],
+        _ => vec![field("Notes", "", FieldKind::Area(&form.notes, Box::new(|a| Message::FormEdit(FormField::Notes, a))), true, false, FormField::Notes)],
+    };
+    let name = form.name.trim();
+    let adding = form.id.is_none();
+    record_drawer::form(record_drawer::Form {
+        theme,
+        title: if adding { "Add Vendor" } else { "Edit Vendor" }.into(),
+        initials: if name.is_empty() { "+".into() } else { ledger_rules::initials(name) },
+        name: if name.is_empty() { if adding { "New vendor".into() } else { "Edit vendor".into() } } else { name.to_string() },
+        subtitle: form.id.map(|id| Side::Vendor.display_id(id)).unwrap_or_else(|| "New vendor".into()),
+        section_title: "Account Info".into(),
+        fields: vec![
+            field("Name", &form.name, FieldKind::Text, true, true, FormField::Name),
+            field("Company Name", &form.company, FieldKind::Text, false, false, FormField::Company),
+            field("Contact Person", &form.contact, FieldKind::Text, false, false, FormField::Contact),
+            field("Phone", &form.phone, FieldKind::Text, false, true, FormField::Phone),
+            field("Email", &form.email, FieldKind::Text, true, false, FormField::Email),
+            field("Mailing Address", "", FieldKind::Area(&form.address, Box::new(|a| Message::FormEdit(FormField::Address, a))), true, false, FormField::Address),
+            field("NTN (tax number)", &form.ntn, FieldKind::Text, false, false, FormField::Ntn),
+            field("Payment Terms", &form.terms, FieldKind::Select(terms), false, false, FormField::Terms),
+            field("Status", &form.status, FieldKind::Select(vec!["Active".into(), "Archived".into()]), false, false, FormField::Status),
+        ],
+        tabs: FORM_TABS.iter().map(|t| t.to_string()).collect(),
+        active_tab: tab,
+        on_tab: Box::new(Message::FormTab),
+        on_next: Message::NextFormTab,
+        tab_fields,
+        errors: form.errors.clone(),
+        actions: vec![
+            Action::new("Cancel", ButtonKind::Outline, Message::CloseForm),
+            Action::new(if adding { "Save Vendor" } else { "Save Changes" }, ButtonKind::Primary, Message::Save),
+        ],
+        on_close: Message::CloseForm,
+    })
 }
 
-/// Rebuilds the page whenever the available size changes.
-fn body<'a, M: Clone + 'a>(
-    state: &'a State,
-    theme: Theme,
-    switcher: impl Fn() -> Option<Element<'a, M>> + 'a,
-    wrap: impl Fn(Message) -> M + Clone + 'a,
-) -> Element<'a, M> {
-    responsive(move |size| page(state, theme, size.width, switcher(), wrap.clone())).into()
+// -- the preview page ------------------------------------------------------
+
+/// `Nil`, or the amount with `Dr` (debit side ahead) or `Cr`.
+fn balance_text(net: Decimal) -> String {
+    if net.is_zero() {
+        "Nil".into()
+    } else {
+        format!("{} {}", money(&net.abs().to_string()), if net > Decimal::ZERO { "Dr" } else { "Cr" })
+    }
+}
+
+fn tone_of(status: &str) -> BadgeTone {
+    match status {
+        "Overdue" | "Attention" => BadgeTone::Negative,
+        "Open" | "Info needed" => BadgeTone::Warning,
+        _ => BadgeTone::Neutral,
+    }
+}
+
+fn preview_page<'a>(state: &'a State, c: &'a Vendor, theme: Theme) -> Element<'a, Message> {
+    let id = c.id.unwrap_or_default();
+    let ledger: Ledger = ledger_rules::ledger(Side::Vendor, &Profile::from(c), &state.docs, state.today());
+    let b = ledger.balance;
+    let name = c.name.clone();
+    let tabs: Vec<(String, usize)> = [
+        ledger.tasks.len(),
+        ledger.documents.len(),
+        ledger.open_invoices.len(),
+        2,
+        state.trial_balance.len(),
+        ledger.entries.len(),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, n)| (PREVIEW_TABS[i].to_string(), *n))
+    .collect();
+    let tab = state.preview_tab.min(PREVIEW_TABS.len() - 1);
+
+    let content: Element<'a, Message> = match tab {
+        0 => record_preview::tasks(
+            theme,
+            ledger
+                .tasks
+                .iter()
+                .map(|t| TaskCard {
+                    title: t.title.clone(),
+                    date: t.when.clone(),
+                    status: t.status.clone(),
+                    tone: tone_of(&t.status),
+                    action: if t.status == "Info needed" || t.status == "Attention" { "Edit" } else { "Open" }.into(),
+                    on_action: if t.status == "Info needed" || t.status == "Attention" {
+                        Message::OpenForm(Some(id))
+                    } else {
+                        Message::OpenDocument(None)
+                    },
+                })
+                .collect(),
+            "Nothing is pending.",
+        ),
+        1 => record_preview::table(
+            theme,
+            &[("Number", false), ("Description", false), ("Date", false), ("Due Date", false), ("Amount", true)],
+            ledger
+                .documents
+                .iter()
+                .map(|d| vec![d.number.clone(), d.description.clone(), d.date.clone(), if d.due.is_empty() { "—".into() } else { d.due.clone() }, d.amount.round_dp(0).to_string()])
+                .collect(),
+            "No documents in this period.",
+        ),
+        2 => record_preview::info_cards(
+            theme,
+            ledger
+                .open_invoices
+                .iter()
+                .map(|i| InfoCard {
+                    title: i.number.clone(),
+                    key: format!("Sale invoice · {}", i.date),
+                    value: format!("{} · {}", if i.overdue { format!("Overdue since {}", i.due) } else { "Open".to_string() }, money(&i.outstanding.to_string())),
+                    bad: i.overdue,
+                })
+                .collect(),
+            "Nothing is pending.",
+        ),
+        3 => record_preview::info_cards(
+            theme,
+            vec![
+                InfoCard {
+                    title: "Credit limit".into(),
+                    key: "Limit used".into(),
+                    value: if c.credit_limit > Decimal::ZERO { format!("{}% of {}", b.used_percent(), money(&c.credit_limit.to_string())) } else { "No limit set".into() },
+                    bad: b.used_percent() > 80,
+                },
+                InfoCard { title: "Payment terms".into(), key: "Terms".into(), value: ledger_rules::terms_label(c.payment_terms_days), bad: false },
+            ],
+            "",
+        ),
+        4 => record_preview::table(
+            theme,
+            &[("Code", false), ("Account", false), ("Debit", true), ("Credit", true)],
+            state
+                .trial_balance
+                .iter()
+                .map(|l| vec![l.account_code.clone(), l.account_name.clone(), if l.debit.is_zero() { "–".into() } else { l.debit.round_dp(0).to_string() }, if l.credit.is_zero() { "–".into() } else { l.credit.round_dp(0).to_string() }])
+                .collect(),
+            "No accounts yet.",
+        ),
+        _ => {
+            let side = |debit: bool| -> Vec<(String, String, String)> {
+                ledger
+                    .entries
+                    .iter()
+                    .filter(|e| if debit { e.debit > Decimal::ZERO } else { e.credit > Decimal::ZERO })
+                    .map(|e| (e.date.clone(), if e.number.is_empty() { e.detail.clone() } else { e.number.clone() }, (if debit { e.debit } else { e.credit }).round_dp(0).to_string()))
+                    .collect()
+            };
+            record_preview::t_account(
+                theme,
+                TAccount {
+                    title: "Accounts Payable".into(),
+                    left: side(true),
+                    right: side(false),
+                    total: b.debit_total().round_dp(0).to_string(),
+                    balance: balance_text(b.debit_total() - b.credit_total()),
+                    bad: b.debit_total() > b.credit_total(),
+                },
+            )
+        }
+    };
+
+    let preview = record_preview::view(record_preview::Preview {
+        theme,
+        initials: ledger_rules::initials(&name),
+        name: name.clone(),
+        line1: cell_text(state, c, 2),
+        line2: c.phone.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "—".into()),
+        line3: c.mailing_address.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "—".into()),
+        chips: vec![
+            ("Documents".into(), ledger.documents.len()),
+            ("Open".into(), ledger.open_invoices.len()),
+            ("Tasks".into(), ledger.tasks.len()),
+        ],
+        key1: ("Vendor Since".into(), c.created_on.map(|d| d.to_string()).unwrap_or_else(|| "—".into())),
+        key2: ("Payment Terms".into(), ledger_rules::terms_label(c.payment_terms_days)),
+        risk: vec![
+            ("Credit used".into(), format!("{}%", b.used_percent()), if b.used_percent() > 80 { BadgeTone::Negative } else { BadgeTone::Positive }),
+            ("Status".into(), if c.is_active { "Active" } else { "Archived" }.into(), if c.is_active { BadgeTone::Positive } else { BadgeTone::Neutral }),
+        ],
+        card_title: "Account Balance".into(),
+        card_sub: Side::Vendor.display_id(id),
+        card_values: vec![
+            ("Debit".into(), money(&b.debit_total().to_string()), Tone::Bad),
+            ("Credit".into(), money(&b.credit_total().to_string()), Tone::Plain),
+            (
+                "Balance".into(),
+                balance_text(b.debit_total() - b.credit_total()),
+                if b.debit_total() > b.credit_total() { Tone::Bad } else { Tone::Plain },
+            ),
+        ],
+        on_copy: Message::Copy(c.phone.clone().unwrap_or_default()),
+        buttons: vec![
+            Action::new("Back to list", ButtonKind::Outline, Message::ClosePreview),
+            Action::new("Edit", ButtonKind::Outline, Message::OpenForm(Some(id))),
+            Action::new("New Purchase", ButtonKind::Primary, Message::OpenDocument(None)),
+        ],
+        menu_open: state.preview_menu,
+        on_menu: Message::TogglePreviewMenu,
+        menu_items: vec![("Open details".into(), Message::Open(id))],
+        tabs,
+        active_tab: tab,
+        on_tab: Box::new(Message::PreviewTab),
+        content,
+    });
+    let heading = list_page::title_block_owned(theme, "Vendor Preview".to_string(), name);
+    scrollable(
+        container(column![heading, preview].width(Length::Fill)).padding(page_padding()).width(Length::Fill),
+    )
+    .height(Length::Fill)
+    .into()
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::organization::companies::Company;
+    use crate::backend::repositories::organization_repository::OrganizationRepository;
+    use crate::database::database::Database;
+    use std::path::PathBuf;
+
+    fn ctx_with_company() -> Ctx {
+        let db = Database::open_in_memory().unwrap();
+        db.run_migrations(&crate::all_migrations()).unwrap();
+        let company_id = OrganizationRepository::new(db.clone())
+            .create_company(&Company::new("Acme Trading Co", "USD"))
+            .unwrap()
+            .id
+            .unwrap();
+        Ctx {
+            db,
+            company_id,
+            current_user_id: None,
+            export_dir: std::env::temp_dir().join(format!("memonbooks_vendors_view_test_{:?}", std::thread::current().id())),
+            uploads_dir: PathBuf::from("."),
+        }
+    }
+
+    fn add(state: &mut State, ctx: &Ctx, name: &str, phone: &str) {
+        update(state, Message::OpenForm(None), ctx);
+        update(state, Message::FormField(FormField::Name, name.into()), ctx);
+        update(state, Message::FormField(FormField::Phone, phone.into()), ctx);
+        update(state, Message::Save, ctx);
+    }
+
+    #[test]
+    fn adding_needs_a_name_and_a_phone_and_lists_every_problem() {
+        let ctx = ctx_with_company();
+        let mut state = load(&ctx);
+        update(&mut state, Message::OpenForm(None), &ctx);
+        update(&mut state, Message::FormField(FormField::Credit, "-5".into()), &ctx);
+        update(&mut state, Message::Save, &ctx);
+        let errors = &state.form.as_ref().unwrap().errors;
+        assert!(errors.contains(&"Name is required.".to_string()));
+        assert!(errors.contains(&"Phone is required.".to_string()));
+        assert!(errors.contains(&"Credit limit cannot be negative.".to_string()));
+        assert!(state.vendors.is_empty());
+    }
+
+    #[test]
+    fn a_saved_vendor_keeps_every_field_and_the_opening_balance_is_owed_to_it() {
+        let ctx = ctx_with_company();
+        let mut state = load(&ctx);
+        update(&mut state, Message::OpenForm(None), &ctx);
+        for (field, value) in [
+            (FormField::Name, "Crescent Mills"),
+            (FormField::Company, "Crescent Mills Ltd"),
+            (FormField::Contact, "Bilal"),
+            (FormField::Phone, "0300-6661001"),
+            (FormField::Terms, "Net 60"),
+            (FormField::Opening, "2500"),
+                    ] {
+            update(&mut state, Message::FormField(field, value.into()), &ctx);
+        }
+        let paste = |text: &str| iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(std::sync::Arc::new(text.to_string())));
+        update(&mut state, Message::FormEdit(FormField::Notes, paste("Ships on Mondays")), &ctx);
+        update(&mut state, Message::Save, &ctx);
+        let v = &state.vendors[0];
+        assert_eq!(v.payment_terms_days, 60);
+        assert_eq!(cell_text(&state, v, 0), "VEN-001");
+        assert_eq!(cell_text(&state, v, COL_NET), "Rs 2,500.00");
+        let reloaded = load(&ctx);
+        assert_eq!(reloaded.vendors[0].contact_person.as_deref(), Some("Bilal"));
+        assert_eq!(reloaded.vendors[0].notes.as_deref(), Some("Ships on Mondays"));
+        assert_eq!(reloaded.vendors[0].company_name.as_deref(), Some("Crescent Mills Ltd"));
+    }
+
+    #[test]
+    fn the_drawer_leads_to_edit_preview_archive_and_delete() {
+        let ctx = ctx_with_company();
+        let mut state = load(&ctx);
+        add(&mut state, &ctx, "Print Line", "0345");
+        let id = state.vendors[0].id.unwrap();
+        update(&mut state, Message::Open(id), &ctx);
+        update(&mut state, Message::NextDrawerTab, &ctx);
+        assert_eq!((state.drawer, state.drawer_tab), (Some(id), 1));
+        update(&mut state, Message::SetActive(id, false), &ctx);
+        update(&mut state, Message::StatusFilterChanged(StatusFilter::Active), &ctx);
+        assert!(filtered(&state).is_empty(), "an archived vendor leaves the Active tab");
+        update(&mut state, Message::ResetAll, &ctx);
+        update(&mut state, Message::OpenPreview(id), &ctx);
+        assert_eq!((state.drawer, state.preview), (None, Some(id)));
+        update(&mut state, Message::ClosePreview, &ctx);
+        update(&mut state, Message::AskDelete(vec![id]), &ctx);
+        update(&mut state, Message::ConfirmDelete, &ctx);
+        assert!(state.vendors.is_empty());
+    }
+
+    #[test]
+    fn exporting_writes_every_column_of_the_listed_vendors() {
+        let ctx = ctx_with_company();
+        let mut state = load(&ctx);
+        add(&mut state, &ctx, "Print Line", "0345");
+        update(&mut state, Message::BulkExportCsv, &ctx);
+        let text = std::fs::read_to_string(ctx.export_dir.join("vendors_export.csv")).unwrap();
+        assert!(text.starts_with("ID,Name,Company,Phone,Email,Mailing Address,Debit,Credit,Net Balance,Status"));
+        assert_eq!(text.lines().count(), 2);
+    }
+
+    #[test]
+    fn every_screen_state_builds_in_both_themes() {
+        let ctx = ctx_with_company();
+        let mut state = load(&ctx);
+        add(&mut state, &ctx, "Print Line", "0345");
+        let id = state.vendors[0].id.unwrap();
+        for theme in [Theme::Light, Theme::Dark] {
+            let _: Element<'_, Message> = view(&State::default(), theme);
+            let _: Element<'_, Message> = view(&state, theme);
+            update(&mut state, Message::Open(id), &ctx);
+            assert!(overlay(&state, theme).is_some());
+            update(&mut state, Message::OpenForm(Some(id)), &ctx);
+            assert!(overlay(&state, theme).is_some());
+            update(&mut state, Message::AskDelete(vec![id]), &ctx);
+            assert!(overlay(&state, theme).is_some());
+            update(&mut state, Message::CancelDelete, &ctx);
+            update(&mut state, Message::OpenPreview(id), &ctx);
+            for tab in 0..PREVIEW_TABS.len() {
+                update(&mut state, Message::PreviewTab(tab), &ctx);
+                let _: Element<'_, Message> = view(&state, theme);
+            }
+            update(&mut state, Message::ClosePreview, &ctx);
+        }
+    }
 }

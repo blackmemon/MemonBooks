@@ -21,7 +21,7 @@ pub fn text_field<'a, Message: Clone + 'a>(
             .style(inputs::text(theme))
             .size(typography::form_input())
             .width(Length::Fill)
-            .padding(spacing::MD)
+            .padding([spacing::SPACE_10, spacing::SPACE_12])
             .into(),
     )
 }
@@ -66,7 +66,7 @@ pub fn text_area_field<'a, Message: Clone + 'a>(
             .style(inputs::text_edit(theme))
             .size(typography::form_input())
             .height(Length::Fixed(spacing::TEXT_AREA_HEIGHT))
-            .padding(spacing::MD)
+            .padding([spacing::SPACE_10, spacing::SPACE_12])
             .on_action(on_action)
             .into(),
     )
@@ -133,7 +133,7 @@ fn form_block<'a, Message: 'a>(
     empty: &'a str,
 ) -> Element<'a, Message> {
     let header = row![
-        labels::muted(theme, title, typography::body() + 1.0).font(fonts::BOLD),
+        labels::strong(theme, title, typography::emphasis()),
         Space::with_width(Length::Fill),
         action,
     ]
@@ -158,7 +158,7 @@ fn row_input<'a, Message: Clone + 'a>(
         .on_input(on_input)
         .style(inputs::text(theme))
         .size(typography::form_input())
-        .padding(spacing::SM)
+        .padding([spacing::SPACE_10, spacing::SPACE_12])
 }
 
 /// Editor for user-defined name/value pairs: one row of two inputs and a
@@ -271,7 +271,7 @@ where
     for (index, file) in files.into_iter().enumerate() {
         let glyph = icons::icon(icons::FILE)
             .size(typography::emphasis())
-            .color(theme.primary());
+            .color(theme.primary_ink());
         let draft = renaming.and_then(|(row, draft)| (row == index).then_some(draft));
         let (body, action): (Element<'a, Message>, Element<'a, Message>) =
             match (draft, on_rename.take_if(|_| draft.is_some())) {
@@ -352,20 +352,20 @@ pub fn tab_bar<'a, Message: Clone + 'a>(
     let has_more = labels.len() > TABS_PER_PAGE;
     let more_target = if end < labels.len() { end } else { 0 };
 
-    let mut tab_row = row![].spacing(spacing::SPACE_8).align_y(Alignment::Center);
+    let mut tab_row = row![].spacing(spacing::SPACE_20).align_y(Alignment::Center);
     for (index, label) in labels.iter().enumerate().take(end).skip(start) {
         let selected = index == active;
         let mut label_text = text(*label)
             .size(typography::label())
             .color(tabs::text_color(theme, selected));
         if selected {
-            label_text = label_text.font(fonts::BOLD);
+            label_text = label_text.font(fonts::MEDIUM);
         }
         tab_row = tab_row.push(
             column![
                 button(label_text)
                     .style(tabs::tab_button(theme))
-                    .padding([spacing::SPACE_6, spacing::SPACE_10])
+                    .padding([spacing::SPACE_10, spacing::SPACE_4])
                     .on_press(on_select(index)),
                 container(Space::with_height(Length::Fixed(2.0)))
                     .width(Length::Fill)
@@ -426,7 +426,12 @@ pub fn field_row<'a, Message: 'a>(
 ) -> Element<'a, Message> {
     container(
         row![
-            container(labels::muted(theme, label, typography::body() + 1.0).font(fonts::BOLD))
+            container(
+                text(label)
+                    .size(typography::body())
+                    .font(fonts::MEDIUM)
+                    .color(theme.neutral_font())
+            )
                 .width(Length::Fixed(spacing::FIELD_LABEL_WIDTH_130)),
             value,
         ]
@@ -437,7 +442,7 @@ pub fn field_row<'a, Message: 'a>(
     .padding(spacing::XS)
     .width(Length::FillPortion(1))
     .style(move |_iced_theme: &iced::Theme| container::Style {
-        background: Some(Background::Color(theme.page_bg())),
+        background: Some(Background::Color(theme.surface())),
         ..container::Style::default()
     })
     .into()
@@ -473,7 +478,7 @@ pub fn detail_panel<'a, Message: Clone + 'a, Select: Fn(usize) -> Message + 'a>(
     let header = row![
         text(title)
             .size(typography::panel_title())
-            .font(fonts::BOLD)
+            .font(fonts::SEMIBOLD)
             .color(theme.neutral_font()),
         Space::with_width(Length::Fill),
         button(text("Preview").size(typography::label()))

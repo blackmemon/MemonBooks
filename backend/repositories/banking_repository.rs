@@ -58,10 +58,23 @@ pub const MIGRATIONS: &[Migration] = &[
             ALTER TABLE bank_accounts ADD COLUMN opening_balance TEXT NOT NULL DEFAULT '0';
         ",
     },
+    Migration {
+        // 1202: the artifact's bank account profile: a title, a kind
+        // (Current, Savings or Cash), a branch and the day it was opened.
+        version: 1202,
+        name: "bank_accounts_title_kind_branch_opened",
+        sql: "
+            ALTER TABLE bank_accounts ADD COLUMN account_title TEXT NOT NULL DEFAULT '';
+            ALTER TABLE bank_accounts ADD COLUMN account_kind TEXT NOT NULL DEFAULT 'Current';
+            ALTER TABLE bank_accounts ADD COLUMN branch TEXT NOT NULL DEFAULT '';
+            ALTER TABLE bank_accounts ADD COLUMN opened_on TEXT;
+            UPDATE bank_accounts SET opened_on = date('now') WHERE opened_on IS NULL;
+        ",
+    },
 ];
 
 /// Column list matching [`map_bank_account`].
-const BANK_ACCOUNT_COLUMNS: &str = "id, company_id, gl_account_id, bank_name, account_number, currency_code, is_active, parent_company, sub_company, account_type, opening_balance";
+const BANK_ACCOUNT_COLUMNS: &str = "id, company_id, gl_account_id, bank_name, account_number, currency_code, is_active, parent_company, sub_company, account_type, opening_balance, account_title, account_kind, branch, opened_on";
 
 /// Documents that record the GL transaction they posted, with the kind
 /// and reference prefix a bank ledger entry names them by.
@@ -107,9 +120,9 @@ impl BankingRepository {
         self.db.with_connection(|conn| {
             ensure_unique_account_number(conn, account)?;
             conn.execute(
-                "INSERT INTO bank_accounts (company_id, gl_account_id, bank_name, account_number, currency_code, is_active, parent_company, sub_company, account_type, opening_balance)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![account.company_id, account.gl_account_id, account.bank_name, account.account_number, account.currency_code, account.is_active, account.parent_company, account.sub_company, account.account_type.as_str(), account.opening_balance.to_string()],
+                "INSERT INTO bank_accounts (company_id, gl_account_id, bank_name, account_number, currency_code, is_active, parent_company, sub_company, account_type, opening_balance, account_title, account_kind, branch, opened_on)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                params![account.company_id, account.gl_account_id, account.bank_name, account.account_number, account.currency_code, account.is_active, account.parent_company, account.sub_company, account.account_type.as_str(), account.opening_balance.to_string(), account.account_title, account.account_kind, account.branch, account.opened_on.map(|d| d.to_string())],
             )?;
             Ok(BankAccount { id: Some(conn.last_insert_rowid()), ..account.clone() })
         })
@@ -133,8 +146,8 @@ impl BankingRepository {
         self.db.with_connection(|conn| {
             ensure_unique_account_number(conn, account)?;
             let affected = conn.execute(
-                "UPDATE bank_accounts SET gl_account_id = ?1, bank_name = ?2, account_number = ?3, currency_code = ?4, is_active = ?5, parent_company = ?6, sub_company = ?7, account_type = ?8, opening_balance = ?9 WHERE id = ?10",
-                params![account.gl_account_id, account.bank_name, account.account_number, account.currency_code, account.is_active, account.parent_company, account.sub_company, account.account_type.as_str(), account.opening_balance.to_string(), id],
+                "UPDATE bank_accounts SET gl_account_id = ?1, bank_name = ?2, account_number = ?3, currency_code = ?4, is_active = ?5, parent_company = ?6, sub_company = ?7, account_type = ?8, opening_balance = ?9, account_title = ?11, account_kind = ?12, branch = ?13 WHERE id = ?10",
+                params![account.gl_account_id, account.bank_name, account.account_number, account.currency_code, account.is_active, account.parent_company, account.sub_company, account.account_type.as_str(), account.opening_balance.to_string(), id, account.account_title, account.account_kind, account.branch],
             )?;
             if affected == 0 {
                 return Err(AppError::NotFound(format!("bank account {id} not found")));
@@ -393,6 +406,10 @@ fn map_bank_account(row: &Row) -> rusqlite::Result<BankAccount> {
         sub_company: row.get(8)?,
         account_type: BankAccountType::parse(&row.get::<_, String>(9)?).unwrap_or_default(),
         opening_balance: row.get::<_, String>(10)?.parse().unwrap_or(Decimal::ZERO),
+        account_title: row.get(11)?,
+        account_kind: row.get(12)?,
+        branch: row.get(13)?,
+        opened_on: row.get::<_, Option<String>>(14)?.and_then(|d| d.parse().ok()),
     })
 }
 
@@ -430,6 +447,9 @@ fn ensure_unique_account_number(conn: &Connection, account: &BankAccount) -> App
         Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
     })?;
     let wanted = account.normalized_account_number();
+    if wanted.is_empty() {
+        return Ok(());
+    }
     for row in rows {
         let (id, number) = row?;
         if Some(id) != account.id && bank_accounts::normalize_account_number(&number) == wanted {

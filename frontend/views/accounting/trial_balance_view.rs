@@ -76,6 +76,19 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx) {
     }
 }
 
+/// The Trial Balance as the Reports page shows it: `code · name`, Debit,
+/// Credit (blank where nil) and a Total row.
+pub fn table(state: &State) -> Option<crate::backend::reports::document_reports::ReportTable> {
+    let report = state.report.as_ref()?;
+    let side = |v: rust_decimal::Decimal| if v.is_zero() { String::new() } else { v.round_dp(2).normalize().to_string() };
+    Some(crate::backend::reports::document_reports::ReportTable {
+        title: "Trial Balance".into(),
+        columns: vec!["Account", "Debit", "Credit"],
+        rows: report.lines.iter().map(|l| vec![format!("{} · {}", l.account_code, l.account_name), side(l.debit), side(l.credit)]).collect(),
+        totals: Some(vec!["Total".into(), side(report.total_debits()), side(report.total_credits())]),
+    })
+}
+
 pub fn view(state: &State, theme: Theme) -> Element<'_, Message> {
     let Some(report) = &state.report else {
         let message = state
@@ -273,6 +286,17 @@ mod tests {
         let report = state.report.expect("report should have loaded");
         assert!(report.is_balanced());
         assert_eq!(report.total_debits(), dec!(1000));
+    }
+
+    #[test]
+    fn the_reports_page_table_has_a_total_row() {
+        let ctx = ctx_with_a_posted_transaction();
+        let mut state = State::default();
+        assert!(table(&state).is_none());
+        update(&mut state, Message::Refresh, &ctx);
+        let t = table(&state).unwrap();
+        assert_eq!(t.columns, vec!["Account", "Debit", "Credit"]);
+        assert_eq!(t.totals.unwrap(), vec!["Total".to_string(), "1000".to_string(), "1000".to_string()]);
     }
 
     #[test]

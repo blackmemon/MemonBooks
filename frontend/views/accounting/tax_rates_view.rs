@@ -21,6 +21,7 @@ use crate::frontend::components::{bulk_action_bar, page_header, section_heading,
 use crate::frontend::components::badges::BadgeTone;
 use crate::frontend::components::button as button_style;
 use crate::frontend::components::colors::Theme;
+use crate::frontend::components::{labels, panels};
 use crate::frontend::components::dropdown;
 use crate::frontend::components::inputs;
 use crate::frontend::components::spacing;
@@ -328,9 +329,10 @@ pub fn view(state: &State, theme: Theme) -> Element<'_, Message> {
         .collect();
 
     let columns = vec![
-        ColumnDef::new("Name", Length::FillPortion(3)).sorted(SortDirection::Ascending),
-        ColumnDef::new("Rate %", Length::FillPortion(1)),
-        ColumnDef::new("Direction", Length::FillPortion(1)),
+        ColumnDef::new("Rate Name", Length::FillPortion(3)).sorted(SortDirection::Ascending),
+        ColumnDef::new("Percentage", Length::FillPortion(1)),
+        ColumnDef::new("Applies To", Length::FillPortion(1)),
+        ColumnDef::new("Status", Length::FillPortion(1)),
     ];
 
     let rows = filtered
@@ -338,8 +340,16 @@ pub fn view(state: &State, theme: Theme) -> Element<'_, Message> {
         .map(|rate| {
             Row::new(vec![
                 Cell::text(rate.name.clone()),
-                Cell::text(rate.rate_percent.to_string()),
-                Cell::status(rate.direction.as_str(), BadgeTone::Neutral),
+                Cell::text(format!("{}%", rate.rate_percent.normalize())),
+                Cell::text(match rate.direction {
+                    TaxDirection::Output => "Sales",
+                    TaxDirection::Input => "Purchase",
+                }),
+                if rate.is_active {
+                    Cell::status("Active", BadgeTone::Positive)
+                } else {
+                    Cell::status("Inactive", BadgeTone::Neutral)
+                },
             ])
         })
         .collect();
@@ -370,7 +380,7 @@ pub fn view(state: &State, theme: Theme) -> Element<'_, Message> {
         "Add a tax rate"
     };
     let mut form = column![
-        text(form_heading).size(typography::label()),
+        labels::strong(theme, form_heading, typography::panel_title()),
         text_input("Name", &state.name_input)
             .style(inputs::text(theme))
             .on_input(Message::NameChanged)
@@ -432,7 +442,7 @@ pub fn view(state: &State, theme: Theme) -> Element<'_, Message> {
         ));
     }
 
-    content = content.push(table).push(form);
+    content = content.push(table).push(panels::padded(theme, form));
 
     if let Some(message) = &state.message {
         content = content.push(text(message.clone()).color(theme.positive_front()));

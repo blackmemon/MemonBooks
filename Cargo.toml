@@ -7,7 +7,7 @@ license = "UNLICENSED"
 publish = false
 
 [dependencies]
-iced = { version = "0.13", features = ["lazy"] }
+iced = { version = "0.13", features = ["lazy", "canvas", "svg"] }
 rust_decimal = "1"
 rust_decimal_macros = "1"
 thiserror = "2"
@@ -34,6 +34,11 @@ dark-light = "1"
 # async-only (`AsyncFileDialog`) and would need `Task`-returning
 # `update` signatures threaded through every view to use.
 rfd = { version = "0.15", default-features = false, features = ["gtk3"] }
+qrcode = { version = "0.15.0", default-features = false }
+
+[features]
+# Render screens to PNG files for visual comparison; see docs/debugging.md.
+screenshot = []
 
 [dev-dependencies]
 ttf-parser = "0.25"

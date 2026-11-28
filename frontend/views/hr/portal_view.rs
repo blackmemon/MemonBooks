@@ -12,7 +12,8 @@ use crate::frontend::components::data_table::{self, Cell, ColumnDef, Row};
 use crate::frontend::components::{
     badges::{self, BadgeTone}, button as button_style, dropdown, inputs, labels, panels, spacing, typography,
 };
-use crate::frontend::views::hr::hr_admin_view::{Message, SelfAction, State};
+use crate::frontend::views::hr::hr_admin_view::{Message, SelfAction, State, DATE_INCREMENT};
+use crate::frontend::views::hr::hr_pages;
 use crate::frontend::views::setup::master_list_view;
 use crate::frontend::views::workflows::workflow_view;
 
@@ -88,12 +89,7 @@ pub fn increments(state: &State, theme: Theme) -> Element<'_, Message> {
     .menu_style(dropdown::dropdown_menu(theme))
     .padding([spacing::SPACE_10, spacing::SPACE_12])
     .width(Length::Fixed(spacing::SEARCH_WIDTH));
-    let date = text_input("YYYY-MM-DD", &state.inc_date)
-        .on_input(Message::IncDate)
-        .style(inputs::text(theme))
-        .size(typography::form_input())
-        .padding([spacing::SPACE_10, spacing::SPACE_12])
-        .width(Length::Fixed(spacing::SEARCH_WIDTH));
+    let date = container(hr_pages::date_input(theme, state, DATE_INCREMENT, &state.inc_date)).width(Length::Fixed(spacing::SEARCH_WIDTH));
     let form = card(
         theme,
         "Run increments",

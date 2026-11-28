@@ -46,6 +46,40 @@ pub struct PrintOptions {
     pub font_size: f32,
     /// How many copies are printed (each marked Copy 1, Copy 2 ...).
     pub copies: usize,
+    /// Width and height in millimetres of a "Custom" page size.
+    pub custom_mm: [f32; 2],
+    /// The text of a "Custom" watermark.
+    pub watermark_text: String,
+    /// Terms and conditions, printed above the footer.
+    pub terms: String,
+    /// The two signature labels, when signature lines are on.
+    pub signatures: Option<(String, String)>,
+    /// Extra lines under the header (the template's custom fields, merged).
+    pub extra_lines: Vec<String>,
+}
+
+impl PrintOptions {
+    /// The paper's width and height in millimetres (a "Custom" size from
+    /// `custom_mm`, landscape when asked, thermal always portrait).
+    pub fn page_mm(&self) -> (f32, f32) {
+        if self.size == "Custom" {
+            let (w, h) = (self.custom_mm[0].max(40.0), self.custom_mm[1].max(40.0));
+            return if self.landscape == (w < h) { (h, w) } else { (w, h) };
+        }
+        let (w, h) = PageSpec::named(&self.size, self.landscape, 40).size_mm();
+        (w.round(), h.round())
+    }
+
+    /// The PDF page for `content_lines` lines.
+    pub fn page_spec(&self, content_lines: usize) -> PageSpec {
+        let mut spec = PageSpec::named(&self.size, self.landscape, content_lines);
+        if self.size == "Custom" {
+            let (w, h) = self.page_mm();
+            spec.width = w * pdf::MM;
+            spec.height = h * pdf::MM;
+        }
+        spec
+    }
 }
 
 /// The designer's defaults, in millimetres: the margins the PDF always had.
@@ -64,6 +98,11 @@ impl Default for PrintOptions {
             margins_mm: DEFAULT_MARGINS_MM,
             font_size: pdf::DEFAULT_FONT_SIZE,
             copies: 1,
+            custom_mm: [210.0, 297.0],
+            watermark_text: String::new(),
+            terms: String::new(),
+            signatures: None,
+            extra_lines: Vec::new(),
         }
     }
 }
@@ -145,10 +184,17 @@ pub fn save_page_setup(db: &Database, template_id: i64, size: &str, landscape: b
 
 /// The checks the designer applies to a template's page setup, as messages.
 pub fn page_problems(options: &PrintOptions) -> Vec<String> {
-    let spec = PageSpec::named(&options.size, options.landscape, 40);
-    let (w, h) = spec.size_mm();
+    let (w, h) = options.page_mm();
     let [top, right, bottom, left] = options.margins_mm;
     let mut out = Vec::new();
+    if options.size == "Custom" {
+        if !(40.0..=1000.0).contains(&options.custom_mm[0]) {
+            out.push("Custom page width must be between 40 and 1000 mm.".to_string());
+        }
+        if !(40.0..=1000.0).contains(&options.custom_mm[1]) {
+            out.push("Custom page height must be between 40 and 1000 mm.".to_string());
+        }
+    }
     for (label, v, limit) in [("Top", top, h), ("Bottom", bottom, h), ("Left", left, w), ("Right", right, w)] {
         if !(0.0..limit / 3.0).contains(&v) {
             let side = if label == "Top" || label == "Bottom" { "height" } else { "width" };
@@ -166,7 +212,7 @@ pub fn page_problems(options: &PrintOptions) -> Vec<String> {
 
 /// The printable area `(width, height)` in millimetres after the margins.
 pub fn printable_area_mm(options: &PrintOptions) -> (f32, f32) {
-    let (w, h) = PageSpec::named(&options.size, options.landscape, 40).size_mm();
+    let (w, h) = options.page_mm();
     let [top, right, bottom, left] = options.margins_mm;
     (((w - left - right).max(0.0) * 10.0).round() / 10.0, ((h - top - bottom).max(0.0) * 10.0).round() / 10.0)
 }
@@ -195,15 +241,20 @@ pub fn options_from(template: &MasterRecord) -> PrintOptions {
 }
 
 /// The word printed across the page, if the options and the document call for it.
-pub fn watermark_for(doc: &Document, options: &PrintOptions, today: NaiveDate) -> Option<&'static str> {
+pub fn watermark_for(doc: &Document, options: &PrintOptions, today: NaiveDate) -> Option<String> {
+    let overdue = || {
+        let balance: rust_decimal::Decimal = doc.get("Balance Due").parse().unwrap_or_default();
+        let due = parse_date(doc.get("Due Date")).ok();
+        balance > rust_decimal::Decimal::ZERO && due.is_some_and(|d| d < today)
+    };
     match options.watermark.as_str() {
-        "Draft" if doc.status == "Draft" => Some("DRAFT"),
-        "Paid" if doc.status == "Paid" => Some("PAID"),
-        "Overdue" => {
-            let balance: rust_decimal::Decimal = doc.get("Balance Due").parse().unwrap_or_default();
-            let due = parse_date(doc.get("Due Date")).ok();
-            (balance > rust_decimal::Decimal::ZERO && due.is_some_and(|d| d < today)).then_some("OVERDUE")
-        }
+        "Draft" if doc.status == "Draft" => Some("DRAFT".into()),
+        "Paid" if doc.status == "Paid" => Some("PAID".into()),
+        "Overdue" if overdue() => Some("OVERDUE".into()),
+        "Automatic" if doc.status == "Draft" => Some("DRAFT".into()),
+        "Automatic" if doc.status == "Paid" => Some("PAID".into()),
+        "Automatic" if overdue() => Some("OVERDUE".into()),
+        "Custom" if !options.watermark_text.trim().is_empty() => Some(options.watermark_text.trim().to_string()),
         _ => None,
     }
 }
@@ -243,10 +294,11 @@ pub fn barcode_rects(text: &str, x: f32, y: f32, width: f32, height: f32) -> Vec
 pub fn document_lines(doc: &Document, options: &PrintOptions) -> Vec<String> {
     let mut lines = Vec::new();
     if !options.header.trim().is_empty() {
-        lines.push(options.header.clone());
+        lines.extend(options.header.lines().map(str::to_string));
         lines.push(String::new());
     }
     lines.push(format!("{} {}    {}", doc.kind.label(), doc.number, doc.status));
+    lines.extend(options.extra_lines.iter().cloned());
     lines.push(String::new());
     for field in doc.kind.headers() {
         let value = doc.get(field);
@@ -280,6 +332,14 @@ pub fn document_lines(doc: &Document, options: &PrintOptions) -> Vec<String> {
             lines.push(format!("{field}: {value}"));
         }
     }
+    if !options.terms.trim().is_empty() {
+        lines.push(String::new());
+        lines.extend(options.terms.lines().map(str::to_string));
+    }
+    if let Some((left, right)) = &options.signatures {
+        lines.push(String::new());
+        lines.push(format!("{left}: ____________________    {right}: ____________________"));
+    }
     if !options.footer.trim().is_empty() {
         lines.push(String::new());
         lines.push(options.footer.clone());
@@ -297,10 +357,10 @@ pub fn render(doc: &Document, options: &PrintOptions, today: NaiveDate) -> Vec<u
     } else {
         once
     };
-    let mut spec = PageSpec::named(&options.size, options.landscape, lines.len());
+    let mut spec = options.page_spec(lines.len());
     spec.margins = options.margins_mm.map(|m| m * pdf::MM);
     spec.font_size = options.font_size;
-    spec.watermark = watermark_for(doc, options, today).map(str::to_string);
+    spec.watermark = watermark_for(doc, options, today);
     let mut rects = Vec::new();
     let (m_left, m_bottom) = (spec.margins[3], spec.margins[2]);
     let payload = format!(
@@ -365,15 +425,15 @@ mod tests {
         let mut d = invoice();
         assert_eq!(watermark_for(&d, &o, today), None);
         d.status = "Draft".into();
-        assert_eq!(watermark_for(&d, &o, today), Some("DRAFT"));
+        assert_eq!(watermark_for(&d, &o, today), Some("DRAFT".to_string()));
         o.watermark = "Overdue".into();
         d.status = "Posted".into();
-        assert_eq!(watermark_for(&d, &o, today), Some("OVERDUE"));
+        assert_eq!(watermark_for(&d, &o, today), Some("OVERDUE".to_string()));
         d.set("Balance Due", "0");
         assert_eq!(watermark_for(&d, &o, today), None);
         o.watermark = "Paid".into();
         d.status = "Paid".into();
-        assert_eq!(watermark_for(&d, &o, today), Some("PAID"));
+        assert_eq!(watermark_for(&d, &o, today), Some("PAID".to_string()));
         o.watermark = "None".into();
         assert_eq!(watermark_for(&d, &o, today), None);
     }
@@ -443,7 +503,7 @@ mod tests {
         let o = options_from(&t).with_setup(page_setup(&db, 5));
         assert_eq!((o.margins_mm, o.font_size, o.copies), ([10.0, 11.0, 12.0, 13.0], 11.0, 2));
         assert!(page_problems(&o).is_empty());
-        assert_eq!(printable_area_mm(&o), (124.2, 187.9));
+        assert_eq!(printable_area_mm(&o), (124.0, 188.0));
         let today = NaiveDate::from_ymd_opt(2026, 11, 26).unwrap();
         let pdf = String::from_utf8_lossy(&render(&invoice(), &o, today)).into_owned();
         assert!(pdf.contains("(Copy 1) Tj") && pdf.contains("(Copy 2) Tj"));

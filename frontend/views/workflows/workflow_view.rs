@@ -16,14 +16,14 @@ use crate::backend::repositories::inventory_repository::InventoryRepository;
 use crate::backend::repositories::party_repository::PartyRepository;
 use crate::backend::services::document_service::DocumentService;
 use crate::backend::transactions::documents::{
-    calculated, date_field, options, Document, Kind,
+    calculated, date_field, item_price, line_figures, options, Document, Kind,
 };
 use crate::frontend::components::badges::{self, BadgeTone};
 use crate::frontend::components::colors::Theme;
 use crate::frontend::components::data_table::{self, Cell, ColumnDef, Row};
 use crate::frontend::components::employee_card;
 use crate::frontend::components::list_page;
-use crate::frontend::components::record_drawer::{self, Action, FieldKind, Kind as ButtonKind, Tile};
+use crate::frontend::components::record_drawer::{self, Action, Editor, FieldKind, Kind as ButtonKind, Tile};
 use crate::frontend::components::record_preview::{self, InfoCard, TAccount, Tone};
 use crate::frontend::components::{
     button as button_style, dialogs, dropdown, fonts, icons, inputs, labels, panels,
@@ -59,6 +59,8 @@ pub struct Links {
     /// active Stores.
     pub companies: Vec<String>,
     pub branches: Vec<String>,
+    /// Each item's cost, retail and wholesale price, by its `"id · name"`.
+    pub item_prices: std::collections::BTreeMap<String, (Decimal, Decimal, Decimal)>,
 }
 
 #[derive(Debug, Clone)]
@@ -67,6 +69,8 @@ pub struct State {
     pub docs: Vec<Document>,
     pub mode: Mode,
     pub draft: Option<Document>,
+    /// The draft's Notes, edited in a multi-line box (kept equal to the field).
+    pub notes: Editor,
     /// `0` is "All"; `n` is the n-th status of the kind.
     pub tab: usize,
     pub search: String,
@@ -129,6 +133,8 @@ pub enum Message {
     Open(usize),
     Back,
     Field(String, String),
+    /// An edit in the Notes box.
+    NotesEdit(iced::widget::text_editor::Action),
     Line(usize, String, String),
     AddLine,
     RemoveLine(usize),
@@ -236,6 +242,7 @@ impl State {
             docs: Vec::new(),
             mode: Mode::List,
             draft: None,
+            notes: Editor::default(),
             tab: 0,
             search: String::new(),
             links: Links::default(),
@@ -301,20 +308,10 @@ fn employee_name(d: &Document) -> String {
 }
 
 /// Loads what the Payroll and Attendance tabs of `draft` show.
-/// The print options of the saved template for `kind` (the first one of its
-/// type), or the defaults when there is none.
-fn print_options_for(ctx: &Ctx, kind: Kind) -> crate::backend::reports::document_print::PrintOptions {
-    use crate::backend::reports::document_print::{options_from, template_type, PrintOptions};
-    let Some(wanted) = template_type(kind) else {
-        return PrintOptions::default();
-    };
-    crate::backend::services::hr_service::HrService::new(ctx.db.clone())
-        .list(ctx.company_id, crate::backend::master_lists::ListKind::PrintTemplates)
-        .unwrap_or_default()
-        .iter()
-        .find(|t| t.values.first().is_some_and(|v| v == wanted))
-        .map(|t| options_from(t).with_setup(t.id.map(|id| crate::backend::reports::document_print::page_setup(&ctx.db, id)).unwrap_or_default()))
-        .unwrap_or_default()
+/// The print options of the template chosen for `doc` (by customer, company
+/// and branch, else the default of its type), or the defaults when none.
+fn print_options_for(ctx: &Ctx, doc: &Document) -> crate::backend::reports::document_print::PrintOptions {
+    crate::backend::reports::template_design::TemplateStore::new(ctx.db.clone()).options_for(ctx.company_id, doc)
 }
 
 fn load_profile_extras(state: &mut State, ctx: &Ctx) {
@@ -491,7 +488,13 @@ pub fn load_links(ctx: &Ctx) -> Links {
             .map(|r| r.name)
             .collect::<Vec<_>>()
     };
+    let products = inventory.list_products_for_company(ctx.company_id).unwrap_or_default();
+    let item_prices = products
+        .iter()
+        .filter_map(|p| Some((format!("{} · {}", p.id?, p.name), (p.cost_price, p.sale_price, p.wholesale_price))))
+        .collect();
     Links {
+        item_prices,
         units: list_names(crate::backend::master_lists::ListKind::Units),
         categories: list_names(crate::backend::master_lists::ListKind::Categories),
         shifts: list_names(crate::backend::master_lists::ListKind::Shifts),
@@ -568,6 +571,15 @@ fn reload(state: &mut State, ctx: &Ctx) {
 }
 
 pub fn update(state: &mut State, message: Message, ctx: &Ctx) {
+    update_inner(state, message, ctx);
+    // The Notes box follows whichever draft is open.
+    let field = state.draft.as_ref().map(|d| d.get("Notes/Memo").to_string()).unwrap_or_default();
+    if state.notes.text() != field {
+        state.notes = Editor::new(&field);
+    }
+}
+
+fn update_inner(state: &mut State, message: Message, ctx: &Ctx) {
     let service = DocumentService::new(ctx.db.clone());
     match message {
         Message::SearchChanged(value) => {
@@ -908,7 +920,7 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx) {
             let Some(doc) = state.draft.clone() else {
                 return;
             };
-            let options = print_options_for(ctx, doc.kind);
+            let options = print_options_for(ctx, &doc);
             let bytes = crate::backend::reports::document_print::render(&doc, &options, chrono::Utc::now().date_naive());
             let path = ctx.export_path(&format!("{}.pdf", doc.number.replace(['/', ' '], "_")));
             match std::fs::write(&path, bytes) {
@@ -934,10 +946,22 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx) {
                 let _ = draft.recalculate();
             }
         }
+        Message::NotesEdit(action) => {
+            state.notes.perform(action);
+            if let Some(draft) = &mut state.draft {
+                if !draft.locked() {
+                    draft.set("Notes/Memo", state.notes.text());
+                }
+            }
+        }
         Message::Line(row, name, value) => {
             if let Some(draft) = &mut state.draft {
+                let refill = matches!(name.as_str(), "Item" | "Price Type");
                 if let Some(line) = draft.lines.get_mut(row) {
                     line.insert(name, value);
+                }
+                if refill {
+                    fill_price(draft, row, &state.links);
                 }
                 let _ = draft.recalculate();
             }
@@ -1043,15 +1067,47 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx) {
     }
 }
 
-/// An empty line with the first choice of every dropdown column (Price Type).
+/// An empty line: the first choice of every dropdown column (Price Type),
+/// quantity 1, and no discount or tax (the artifact's `blankLine`).
 fn blank_line(kind: Kind) -> crate::backend::transactions::documents::Fields {
     let mut line = crate::backend::transactions::documents::Fields::new();
     for column in kind.lines() {
         if let Some(first) = options(column).first() {
             line.insert(column.to_string(), first.to_string());
         }
+        if is_trade(kind) {
+            match *column {
+                "Qty" | "Ordered" => {
+                    line.insert(column.to_string(), "1".into());
+                }
+                "Discount" | "Tax %" => {
+                    line.insert(column.to_string(), "0".into());
+                }
+                _ => {}
+            }
+        }
     }
     line
+}
+
+/// The price column of a trade line.
+fn price_column(kind: Kind) -> &'static str {
+    match kind {
+        Kind::PurchaseOrder => "Rate",
+        Kind::GoodsReceipt => "Unit Cost",
+        _ => "Unit Price",
+    }
+}
+
+/// Picking an item or a Price Type fills the line's price from the item:
+/// its cost on purchases, its retail or wholesale price on sales.
+fn fill_price(draft: &mut Document, row: usize, links: &Links) {
+    let kind = draft.kind;
+    let Some(line) = draft.lines.get_mut(row) else { return };
+    let Some((cost, retail, wholesale)) = line.get("Item").and_then(|i| links.item_prices.get(i)).copied() else { return };
+    let price_type = line.get("Price Type").cloned().unwrap_or_default();
+    let price = item_price(kind, &price_type, cost, retail, wholesale);
+    line.insert(price_column(kind).to_string(), price.normalize().to_string());
 }
 
 fn save(state: &mut State, service: &DocumentService, ctx: &Ctx) {
@@ -1609,12 +1665,10 @@ fn totals_of(d: &Document) -> Vec<(String, Decimal)> {
         }
         let (mut sub, mut tax) = (Decimal::ZERO, Decimal::ZERO);
         for l in &d.lines {
-            let line = |k: &str| l.get(k).and_then(|v| v.parse::<Decimal>().ok()).unwrap_or_default();
-            let qty = ["Qty", "Accepted", "Delivered", "Ordered"].iter().map(|k| line(k)).find(|q| !q.is_zero()).unwrap_or_default();
-            let price = ["Unit Price", "Rate", "Unit Cost"].iter().map(|k| line(k)).find(|p| !p.is_zero()).unwrap_or_default();
-            let base = qty * price * (Decimal::ONE - line("Discount") / Decimal::from(100));
+            let (qty, price, percent, rate) = line_figures(d.kind, l);
+            let base = qty * price * (Decimal::ONE - percent / Decimal::from(100));
             sub += base;
-            tax += base * line("Tax %") / Decimal::from(100);
+            tax += base * rate / Decimal::from(100);
         }
         return vec![("Subtotal".into(), sub), ("Tax".into(), tax), ("Total".into(), n("Total Amount"))];
     }
@@ -1737,7 +1791,9 @@ fn preview_view(state: &State, theme: Theme) -> Element<'_, Message> {
             .iter()
             .map(|l| {
                 let get = |k: &str| l.get(k).cloned().unwrap_or_default();
-                let q0 = |k: &str| get(k).parse::<Decimal>().map(|v| v.round_dp(0).normalize().to_string()).unwrap_or_default();
+                let q0 = |k: &str| {
+                    get(k).parse::<Decimal>().map(|v| crate::frontend::components::card_blocks::group_thousands(&v.round_dp(0).normalize().to_string())).unwrap_or_default()
+                };
                 if is_trade(d.kind) {
                     let qty = ["Qty", "Accepted", "Delivered", "Ordered"].iter().map(|k| q0(k)).find(|v| !v.is_empty() && v != "0").unwrap_or_else(|| "0".into());
                     let price = ["Unit Price", "Rate", "Unit Cost"].iter().map(|k| q0(k)).find(|v| !v.is_empty() && v != "0").unwrap_or_else(|| "0".into());
@@ -1898,11 +1954,38 @@ fn preview_view(state: &State, theme: Theme) -> Element<'_, Message> {
 
 /// The fields that take two grid columns (`cls:'w2'`).
 fn wide_field(field: &str) -> bool {
-    field.contains("Address") || matches!(field, "Narration" | "Reason for Return" | "Terms & Conditions" | "Notes/Memo")
+    field.contains("Address") || matches!(field, "Narration" | "Notes/Memo")
+}
+
+/// Header and footer fields the engine keeps but the artifact's form does
+/// not show (links between documents, second addresses, references).
+fn hidden_in_form(kind: Kind, field: &str) -> bool {
+    field.starts_with("Link to")
+        || matches!(field, "Mailing Address" | "Shipping Address" | "Customer Ref" | "Customer PO" | "Reference No" | "PO Reference" | "Terms & Conditions")
+        || (field == "Vendor Invoice No" && kind == Kind::GoodsReceipt)
+        || (field == "Delivery Address" && kind == Kind::SaleReturn)
+}
+
+/// The label the artifact's form gives a field.
+fn form_label(kind: Kind, field: &str) -> &str {
+    match (kind, field) {
+        (Kind::SaleInvoice, "Delivery Address") => "Billing Address",
+        (Kind::SaleInvoice | Kind::PurchaseInvoice | Kind::SaleReturn | Kind::PurchaseReturn, "Location") => "Stock Location",
+        (_, "Sale Invoice" | "Purchase Invoice") => "Against Invoice",
+        (_, "Reason for Return") => "Reason",
+        (_, "Vehicle No") => "Vehicle",
+        (_, "Driver Name") => "Driver",
+        (_, "Shipping Via") => "Shipping Method",
+        (Kind::SaleInvoice, "Payment Account") => "Received Into",
+        (Kind::PurchaseInvoice, "Payment Account") => "Paid From",
+        (Kind::SaleReturn, "Refund Account") => "Refund Paid From",
+        (Kind::PurchaseReturn, "Refund Account") => "Refund Received Into",
+        (_, other) => other,
+    }
 }
 
 fn required_field(kind: Kind, field: &str) -> bool {
-    matches!(field, "Date" | "Customer" | "Vendor")
+    matches!(field, "Date" | "Customer" | "Vendor" | "Cash Account" | "Bank Account")
         || (field == "Location" && matches!(kind, Kind::DeliveryChallan | Kind::GoodsReceipt))
         || field == "Reason for Return"
 }
@@ -1965,14 +2048,12 @@ fn form_totals(d: &Document) -> Vec<(String, String, bool, bool)> {
     if is_trade(d.kind) {
         let (mut sub, mut disc, mut tax) = (Decimal::ZERO, Decimal::ZERO, Decimal::ZERO);
         for l in &d.lines {
-            let n = |k: &str| l.get(k).and_then(|v| v.parse::<Decimal>().ok()).unwrap_or_default();
-            let qty = ["Qty", "Accepted", "Delivered", "Ordered"].iter().map(|k| n(k)).find(|q| !q.is_zero()).unwrap_or_default();
-            let price = ["Unit Price", "Rate", "Unit Cost"].iter().map(|k| n(k)).find(|p| !p.is_zero()).unwrap_or_default();
+            let (qty, price, percent, rate) = line_figures(d.kind, l);
             let gross = qty * price;
-            let off = gross * n("Discount") / Decimal::from(100);
+            let off = gross * percent / Decimal::from(100);
             sub += gross;
             disc += off;
-            tax += (gross - off) * n("Tax %") / Decimal::from(100);
+            tax += (gross - off) * rate / Decimal::from(100);
         }
         let total = dec(d, "Total Amount");
         let mut out = vec![
@@ -2138,9 +2219,20 @@ fn form_view<'a>(state: &'a State, theme: Theme) -> Element<'a, Message> {
         }
     };
     for field in draft.kind.headers() {
+        // A money document of the Account type picks one contra account.
+        if field == "Contra Account" && !(is_money(draft.kind) && draft.is_account_type()) {
+            continue;
+        }
+        if hidden_in_form(draft.kind, field) {
+            continue;
+        }
+        // Cheque details show for a cheque payment only.
+        if matches!(field, "Cheque No" | "Cheque Date" | "Drawee Bank") && draft.get("Payment Mode") != "Cheque" {
+            continue;
+        }
         let input = input_for(state, theme, field, draft.get(field), locked, move |v| Message::Field(field.to_string(), v));
-        items.push((cell(field, required_field(draft.kind, field), input), if wide_field(field) { 2 } else { 1 }));
-        if matches!(field, "Customer" | "Vendor") || (!is_trade(draft.kind) && !is_money(draft.kind) && field == "Date") {
+        items.push((cell(form_label(draft.kind, field), required_field(draft.kind, field), input), if wide_field(field) { 2 } else { 1 }));
+        if matches!(field, "Customer" | "Vendor") || (!is_trade(draft.kind) && field == "Date") {
             after_party(&mut items);
         }
     }
@@ -2149,11 +2241,21 @@ fn form_view<'a>(state: &'a State, theme: Theme) -> Element<'a, Message> {
         if calculated(field) {
             continue;
         }
+        if hidden_in_form(draft.kind, field) {
+            continue;
+        }
+        if field == "Notes/Memo" {
+            // The artifact's `fA`: a three-line box over both columns.
+            let value = draft.get(field);
+            let area = record_drawer::Field::new("Notes", value, FieldKind::Area(&state.notes, Box::new(Message::NotesEdit)), Box::new(|v| Message::Field("Notes/Memo".into(), v)));
+            items.push((record_drawer::field_view(theme, area).0, 2));
+            continue;
+        }
         let input = input_for(state, theme, field, draft.get(field), locked, move |v| Message::Field(field.to_string(), v));
-        items.push((cell(field, false, input), if wide_field(field) { 2 } else { 1 }));
+        items.push((cell(form_label(draft.kind, field), false, input), if wide_field(field) { 2 } else { 1 }));
     }
     if draft.kind.is_document() {
-        items.push((cell("Attachments", false, attachments_field(theme, draft, locked)), 2));
+        items.push((cell("Attachments", false, attachments_field(theme, draft, locked)), 1));
     }
     let form_card = panels::section_card(
         theme,
@@ -2170,7 +2272,7 @@ fn form_view<'a>(state: &'a State, theme: Theme) -> Element<'a, Message> {
         let portion = |c: &str| -> u16 {
             match c {
                 "Item" | "Account" | "Customer" | "Vendor" => 4,
-                "Description" | "Narration" | "Invoices" => 3,
+                "Description" | "Narration" => 3,
                 _ => 2,
             }
         };
@@ -2181,6 +2283,7 @@ fn form_view<'a>(state: &'a State, theme: Theme) -> Element<'a, Message> {
                 "Unit Price" | "Rate" | "Unit Cost" => "Price",
                 "Discount" => "Disc %",
                 "Total" => "Amount",
+                "Net Amount" => "Net to Pay",
                 other => other,
             };
             head = head.push(
@@ -2812,7 +2915,9 @@ fn input_for<'a>(
     let static_options = options(field);
     if !static_options.is_empty() {
         let list: Vec<String> = static_options.iter().map(|s| s.to_string()).collect();
-        return pick_list(list, Some(value.to_string()), on_change)
+        // A blank choice (a line saved before the column existed) shows the first.
+        let shown = if value.is_empty() { list[0].clone() } else { value.to_string() };
+        return pick_list(list, Some(shown), on_change)
             .style(dropdown::style(theme))
             .menu_style(dropdown::dropdown_menu(theme))
             .text_size(typography::form_input())
@@ -3421,5 +3526,74 @@ mod tests {
         for theme in [Theme::Light, Theme::Dark] {
             let _: Element<'_, Message> = view(&state, theme);
         }
+    }
+
+    #[test]
+    fn an_item_fills_the_price_by_price_type_and_discount_and_tax_price_the_line() {
+        let ctx = ctx();
+        let mut state = load(&ctx, Kind::SaleInvoice);
+        update(&mut state, Message::New, &ctx);
+        let item = state.links.items[0].clone();
+        state.links.item_prices.insert(item.clone(), (Decimal::from(60), Decimal::from(100), Decimal::from(80)));
+        update(&mut state, Message::Line(0, "Item".into(), item), &ctx);
+        let line = |s: &State, k: &str| s.draft.as_ref().unwrap().lines[0].get(k).cloned().unwrap_or_default();
+        assert_eq!(line(&state, "Price Type"), "Retail");
+        assert_eq!(line(&state, "Unit Price"), "100");
+        update(&mut state, Message::Line(0, "Price Type".into(), "Wholesale".into()), &ctx);
+        assert_eq!(line(&state, "Unit Price"), "80");
+        update(&mut state, Message::Line(0, "Qty".into(), "2".into()), &ctx);
+        update(&mut state, Message::Line(0, "Discount".into(), "10".into()), &ctx);
+        update(&mut state, Message::Line(0, "Tax %".into(), "20".into()), &ctx);
+        // 2 x 80 = 160, less 10 % = 144, plus 20 % = 172.80
+        assert_eq!(line(&state, "Total"), "172.80");
+        let totals = form_totals(state.draft.as_ref().unwrap());
+        assert_eq!(totals[0].1, "Rs 160.00");
+        assert_eq!(totals[1].1, format!("{} Rs 16.00", icons::EN_DASH));
+        assert_eq!(totals[2].1, "Rs 28.80");
+        // A purchase takes the item's cost whatever the type.
+        let mut purchase = load(&ctx, Kind::PurchaseInvoice);
+        purchase.links.item_prices = state.links.item_prices.clone();
+        update(&mut purchase, Message::New, &ctx);
+        let item = purchase.links.items[0].clone();
+        update(&mut purchase, Message::Line(0, "Item".into(), item), &ctx);
+        assert_eq!(purchase.draft.as_ref().unwrap().lines[0].get("Unit Price").unwrap(), "60");
+    }
+
+    #[test]
+    fn every_trade_form_has_the_artifacts_columns() {
+        let cols = |k: Kind| k.lines().to_vec();
+        assert_eq!(cols(Kind::SaleInvoice), ["Item", "Price Type", "Qty", "Unit Price", "Discount", "Tax %", "Total"]);
+        assert_eq!(cols(Kind::DeliveryChallan), ["Item", "Price Type", "Ordered", "Delivered", "Unit Price", "Discount", "Tax %", "Total"]);
+        assert_eq!(cols(Kind::GoodsReceipt), ["Item", "Ordered", "Received", "Accepted", "Rejected", "Unit Cost", "Discount", "Tax %", "Total"]);
+        assert_eq!(cols(Kind::PurchaseOrder), ["Item", "Qty", "Rate", "Discount", "Tax %", "Total"]);
+        assert_eq!(cols(Kind::PurchaseInvoice), ["Item", "Qty", "Unit Price", "Discount", "Tax %", "Total"]);
+    }
+
+    #[test]
+    fn notes_are_edited_in_a_multi_line_box_and_follow_the_draft() {
+        use iced::widget::text_editor::{Action, Edit};
+        let ctx = ctx();
+        let mut state = load(&ctx, Kind::SaleInvoice);
+        update(&mut state, Message::New, &ctx);
+        for c in "one".chars() {
+            update(&mut state, Message::NotesEdit(Action::Edit(Edit::Insert(c))), &ctx);
+        }
+        update(&mut state, Message::NotesEdit(Action::Edit(Edit::Enter)), &ctx);
+        update(&mut state, Message::NotesEdit(Action::Edit(Edit::Insert('x'))), &ctx);
+        assert_eq!(state.draft.as_ref().unwrap().get("Notes/Memo"), "one\nx");
+        let _: Element<'_, Message> = view(&state, Theme::Dark);
+        update(&mut state, Message::Back, &ctx);
+        update(&mut state, Message::New, &ctx);
+        assert_eq!(state.notes.text(), "", "a new draft starts with empty notes");
+    }
+
+    #[test]
+    fn money_forms_show_the_artifacts_fields_only() {
+        assert_eq!(
+            Kind::BankPayment.headers(),
+            ["Date", "Receipt Type", "Bank Account", "Contra Account", "Reference", "Narration", "Payment Mode", "Cheque No", "Cheque Date", "Drawee Bank"]
+        );
+        assert_eq!(Kind::CashReceipt.headers(), ["Date", "Receipt Type", "Cash Account", "Contra Account", "Reference", "Narration"]);
+        assert!(!Kind::BankReceipt.headers().contains(&"Payment Mode"));
     }
 }

@@ -4,7 +4,7 @@
 //! document engine's Payroll record; Overview, Reports, Meet the team,
 //! Biometric, Payslips and Self-service are built here.
 
-use iced::widget::{button, column, container, pick_list, row, scrollable, text, text_input};
+use iced::widget::{column, container, row, scrollable, text, Space};
 use iced::{Alignment, Element, Length};
 use rust_decimal::Decimal;
 
@@ -19,7 +19,7 @@ use crate::backend::services::hr_service::{EligibleIncrement, HrService, Portal}
 use crate::backend::transactions::documents::{Document, Kind};
 use crate::frontend::components::colors::Theme;
 use crate::frontend::components::{
-    button as button_style, dropdown, fonts, inputs, labels, list_page, panels, spacing, tabs, typography,
+    card_blocks, datepicker, states, dropdown, fonts, inputs, list_page, panels, record_drawer::Editor, spacing, tabs, typography,
 };
 use crate::frontend::views::hr::{hr_pages, portal_view};
 use crate::frontend::views::setup::master_list_view;
@@ -133,7 +133,7 @@ impl SelfAction {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Notice {
     pub title: String,
-    pub msg: String,
+    pub msg: Editor,
     pub kind: String,
     pub prio: String,
     pub date: String,
@@ -148,7 +148,7 @@ impl Default for Notice {
     fn default() -> Self {
         Self {
             title: String::new(),
-            msg: String::new(),
+            msg: Editor::default(),
             kind: "Info".into(),
             prio: "Normal".into(),
             date: String::new(),
@@ -169,7 +169,7 @@ impl Notice {
         if self.title.trim().is_empty() {
             return Err("Enter a title.");
         }
-        if self.msg.trim().is_empty() {
+        if self.msg.text().trim().is_empty() {
             return Err("Write a message.");
         }
         if targets == 0 {
@@ -190,7 +190,7 @@ impl Notice {
         record.values = vec![
             format!("{targets} target(s)"),
             channels.join("/"),
-            self.msg.trim().to_string(),
+            self.msg.text().trim().to_string(),
             "Draft".into(),
             self.kind.clone(),
             self.prio.clone(),
@@ -199,6 +199,31 @@ impl Notice {
         Ok(record)
     }
 }
+
+/// The Mark attendance dialog (artifact `attDlg`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AttDialog {
+    pub employee: String,
+    /// Whether the employee can be chosen (Add Attendance from the page).
+    pub pick_employee: bool,
+    pub from: String,
+    pub to: String,
+    pub status: String,
+    pub in_time: String,
+    pub out_time: String,
+    pub note: String,
+    pub errors: Vec<String>,
+}
+
+/// The ids of the date fields of the page on show (one calendar open at a
+/// time): Reports From and To, the Notifications send date, the Increments
+/// date, the attendance dialog's From and To.
+pub const DATE_REPORT_FROM: usize = 0;
+pub const DATE_REPORT_TO: usize = 1;
+pub const DATE_NOTICE: usize = 2;
+pub const DATE_INCREMENT: usize = 3;
+pub const DATE_ATT_FROM: usize = 4;
+pub const DATE_ATT_TO: usize = 5;
 
 /// The Reports filter: a month (blank for all), a date range that replaces
 /// it, and a department.
@@ -222,7 +247,9 @@ pub struct State {
     pub month: String,
     /// The HR report on show, rebuilt whenever its choice changes.
     pub report_table: Option<ReportTable>,
-    pub punch_text: String,
+    pub punch_text: Editor,
+    /// The device the punch log comes from (a name from the Biometric list).
+    pub punch_device: String,
     pub departments: Vec<MasterRecord>,
     /// The attendance records the Overview counts the month's marks from.
     pub attendance: Vec<MasterRecord>,
@@ -231,6 +258,11 @@ pub struct State {
     pub att_status: String,
     pub att_query: String,
     pub att_employee: Option<String>,
+    /// The editor's status filter ("All" or a status) and the Mark attendance dialog.
+    pub att_filter: String,
+    pub att_dlg: Option<AttDialog>,
+    /// The calendar open on the page, if any.
+    pub picker: datepicker::State,
     /// Reports filter: from and to dates, and the department (blank is all).
     pub rep_from: String,
     pub rep_to: String,
@@ -272,12 +304,16 @@ impl Default for State {
             report: 0,
             month: chrono::Local::now().format("%Y-%m").to_string(),
             report_table: None,
-            punch_text: String::new(),
+            punch_text: Editor::default(),
+            punch_device: String::new(),
             departments: Vec::new(),
             attendance: Vec::new(),
             att_status: String::new(),
             att_query: String::new(),
             att_employee: None,
+            att_filter: "All".into(),
+            att_dlg: None,
+            picker: datepicker::State::default(),
             rep_from: String::new(),
             rep_to: String::new(),
             rep_dept: String::new(),
@@ -320,15 +356,30 @@ pub enum Message {
     AttQuery(String),
     AttOpen(String),
     AttClose,
+    /// The editor's previous (-1) or next (1) employee.
+    AttEmployee(i32),
+    AttFilter(String),
+    DlgEmployee(String),
+    DlgStatus(String),
+    DlgIn(String),
+    DlgOut(String),
+    DlgNote(String),
+    DlgSave,
+    DlgCancel,
+    /// Opens or closes the calendar of a date field (see the `DATE_` ids).
+    Picker(usize),
+    PickerShift(i32),
+    Pick(usize, Option<chrono::NaiveDate>),
     /// Add Attendance, for the employee when one is given.
     AttAdd(Option<String>),
-    AttEdit(usize),
+    /// Edit one day (its date) of the employee in the editor.
+    AttEdit(String),
     RepFrom(String),
     RepTo(String),
     RepDept(String),
     ExportReport,
     NfTitle(String),
-    NfMessage(String),
+    NfMessage(iced::widget::text_editor::Action),
     NfKind(String),
     NfPrio(String),
     NfDate(String),
@@ -338,7 +389,8 @@ pub enum Message {
     NfEmployee(String),
     NfSave,
     TeamTab(usize),
-    PunchText(String),
+    PunchText(iced::widget::text_editor::Action),
+    PunchDevice(String),
     ImportPunches,
     Headcount(usize, i32),
     GeneratePayroll,
@@ -372,6 +424,8 @@ pub fn load(ctx: &Ctx) -> State {
 
 /// Loads whatever the current page needs.
 fn open_page(state: &mut State, ctx: &Ctx) {
+    state.picker.close();
+    state.att_dlg = None;
     state.message = None;
     state.error = None;
     let service = HrService::new(ctx.db.clone());
@@ -565,25 +619,151 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx) {
         }
         Message::AttStatus(status) => state.att_status = if status == "All statuses" { String::new() } else { status },
         Message::AttQuery(query) => state.att_query = query,
-        Message::AttOpen(name) => state.att_employee = Some(name),
-        Message::AttClose => state.att_employee = None,
+        Message::AttOpen(name) => {
+            state.att_employee = Some(name);
+            state.att_filter = "All".into();
+            state.picker.close();
+        }
+        Message::AttClose => {
+            state.att_employee = None;
+            state.att_dlg = None;
+        }
+        Message::AttEmployee(delta) => {
+            let names = active_names(&state.team);
+            let at = state.att_employee.as_ref().and_then(|n| names.iter().position(|x| x == n));
+            if let Some(next) = at.and_then(|i| i.checked_add_signed(delta as isize)).and_then(|i| names.get(i)) {
+                state.att_employee = Some(next.clone());
+            }
+        }
+        Message::AttFilter(status) => state.att_filter = status,
         Message::AttAdd(who) => {
-            master_list_view::update(&mut state.list, master_list_view::Message::Add, ctx);
-            if let Some(record) = state.list.editing.as_mut() {
-                if let Some(who) = who {
-                    record.name = who;
+            let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+            state.picker.close();
+            state.att_dlg = Some(AttDialog {
+                pick_employee: who.is_none(),
+                employee: who.or_else(|| active_names(&state.team).into_iter().next()).unwrap_or_default(),
+                from: today.clone(),
+                to: today,
+                status: "Present".into(),
+                in_time: "09:00".into(),
+                out_time: "18:00".into(),
+                note: String::new(),
+                errors: Vec::new(),
+            });
+        }
+        Message::AttEdit(date) => {
+            let who = state.att_employee.clone().unwrap_or_default();
+            let record = state.list.records.iter().find(|r| r.name == who && hr_pages::value(r, "Date") == date);
+            let (status, in_time, out_time, note) = record.map_or(("Present", "", "", ""), |r| {
+                (hr_pages::value(r, "Status"), hr_pages::value(r, "In time"), hr_pages::value(r, "Out time"), hr_pages::value(r, "Note"))
+            });
+            // The dialog offers four statuses: a late day is a present one.
+            let status = if matches!(status, "Present" | "Absent" | "Leave" | "Half Day") { status } else { "Present" };
+            let dialog = AttDialog {
+                employee: who,
+                pick_employee: false,
+                from: date.clone(),
+                to: date,
+                status: status.into(),
+                in_time: in_time.into(),
+                out_time: out_time.into(),
+                note: note.into(),
+                errors: Vec::new(),
+            };
+            state.picker.close();
+            state.att_dlg = Some(dialog);
+        }
+        Message::DlgEmployee(name) => {
+            if let Some(d) = state.att_dlg.as_mut() {
+                d.employee = name;
+            }
+        }
+        Message::DlgStatus(status) => {
+            if let Some(d) = state.att_dlg.as_mut() {
+                d.status = status;
+            }
+        }
+        Message::DlgIn(v) => {
+            if let Some(d) = state.att_dlg.as_mut() {
+                d.in_time = v;
+            }
+        }
+        Message::DlgOut(v) => {
+            if let Some(d) = state.att_dlg.as_mut() {
+                d.out_time = v;
+            }
+        }
+        Message::DlgNote(v) => {
+            if let Some(d) = state.att_dlg.as_mut() {
+                d.note = v;
+            }
+        }
+        Message::DlgCancel => {
+            state.att_dlg = None;
+            state.picker.close();
+        }
+        Message::DlgSave => {
+            let Some(d) = state.att_dlg.clone() else {
+                return;
+            };
+            let today = chrono::Local::now().date_naive();
+            match HrService::new(ctx.db.clone()).mark_attendance_range(ctx.company_id, &d.employee, &d.from, &d.to, today, &d.status, &d.in_time, &d.out_time, &d.note) {
+                Ok(days) => {
+                    state.att_dlg = None;
+                    state.picker.close();
+                    open_page(state, ctx);
+                    state.message = Some(if days == 0 {
+                        "Only Sundays were selected. They were skipped.".to_string()
+                    } else {
+                        format!("Attendance saved for {days} day(s).")
+                    });
                 }
-                // The artifact's defaults: today, present, 09:00 to 18:00.
-                let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-                for (field, value) in [("Date", today.as_str()), ("Status", "Present"), ("In time", "09:00"), ("Out time", "18:00")] {
-                    if let Some(i) = record.list.fields().iter().position(|f| *f == field) {
-                        record.values.resize(record.values.len().max(i + 1), String::new());
-                        record.values[i] = value.to_string();
+                Err(err) => {
+                    let why = match err {
+                        crate::backend::core::errors::AppError::Validation(why) => why,
+                        other => other.to_string(),
+                    };
+                    if let Some(dialog) = state.att_dlg.as_mut() {
+                        dialog.errors = vec![why];
                     }
                 }
             }
         }
-        Message::AttEdit(index) => master_list_view::update(&mut state.list, master_list_view::Message::Edit(index), ctx),
+        Message::Picker(which) => {
+            let current = date_text(state, which);
+            state.picker.toggle(which, &current);
+        }
+        Message::PickerShift(delta) => state.picker.shift(delta),
+        Message::Pick(which, date) => {
+            let value = datepicker::text_of(date);
+            state.picker.close();
+            match which {
+                DATE_REPORT_FROM => {
+                    state.rep_from = value;
+                    rebuild_report(state, ctx);
+                }
+                DATE_REPORT_TO => {
+                    state.rep_to = value;
+                    rebuild_report(state, ctx);
+                }
+                DATE_NOTICE => state.nf.date = value,
+                DATE_INCREMENT => {
+                    state.inc_date = value;
+                    state.inc_confirm = false;
+                    refresh_eligible(state, ctx);
+                }
+                DATE_ATT_FROM | DATE_ATT_TO => {
+                    if let Some(d) = state.att_dlg.as_mut() {
+                        if which == DATE_ATT_FROM {
+                            d.from = value;
+                        } else {
+                            d.to = value;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         Message::RepFrom(text) => {
             state.rep_from = text;
             rebuild_report(state, ctx);
@@ -610,7 +790,7 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx) {
             }
         }
         Message::NfTitle(text) => state.nf.title = text,
-        Message::NfMessage(text) => state.nf.msg = text,
+        Message::NfMessage(action) => state.nf.msg.perform(action),
         Message::NfKind(text) => state.nf.kind = text,
         Message::NfPrio(text) => state.nf.prio = text,
         Message::NfDate(text) => state.nf.date = text,
@@ -643,15 +823,16 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx) {
             },
         },
         Message::TeamTab(tab) => state.team_tab = tab,
-        Message::PunchText(text) => state.punch_text = text,
+        Message::PunchText(action) => state.punch_text.perform(action),
+        Message::PunchDevice(name) => state.punch_device = name,
         Message::ImportPunches => {
-            match HrService::new(ctx.db.clone()).import_punches(ctx.company_id, &state.punch_text) {
+            match HrService::new(ctx.db.clone()).import_punches(ctx.company_id, &state.punch_text.text()) {
                 Ok((created, skipped, problems)) => {
                     state.message = Some(format!(
                         "Imported {created} day(s); {skipped} already had attendance."
                     ));
                     state.error = (!problems.is_empty()).then(|| problems.join(" "));
-                    state.punch_text.clear();
+                    state.punch_text = Editor::default();
                 }
                 Err(err) => state.error = Some(err.to_string()),
             }
@@ -769,6 +950,24 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx) {
             }
         }
         Message::Noop => {}
+    }
+}
+
+/// The names of the active employees, in the team's order.
+fn active_names(team: &[Document]) -> Vec<String> {
+    team.iter().filter(|e| e.status == "Active").map(|e| format!("{} {}", e.get("First Name"), e.get("Last Name")).trim().to_string()).collect()
+}
+
+/// The text of the date field `which`.
+fn date_text(state: &State, which: usize) -> String {
+    match which {
+        DATE_REPORT_FROM => state.rep_from.clone(),
+        DATE_REPORT_TO => state.rep_to.clone(),
+        DATE_NOTICE => state.nf.date.clone(),
+        DATE_INCREMENT => state.inc_date.clone(),
+        DATE_ATT_FROM => state.att_dlg.as_ref().map(|d| d.from.clone()).unwrap_or_default(),
+        DATE_ATT_TO => state.att_dlg.as_ref().map(|d| d.to.clone()).unwrap_or_default(),
+        _ => String::new(),
     }
 }
 
@@ -927,6 +1126,7 @@ fn banner<'a>(state: &'a State, theme: Theme) -> Element<'a, Message> {
 pub fn overlay(state: &State, theme: Theme) -> Option<Element<'_, Message>> {
     match current_page(state) {
         Page::Overview | Page::Reports | Page::Team | Page::Notifications | Page::Payroll | Page::Payslips => None,
+        Page::List(ListKind::Attendance) => hr_pages::attendance_overlay(state, theme),
         _ => master_list_view::overlay(&state.list, theme).map(|e| e.map(Message::List)),
     }
 }
@@ -964,58 +1164,57 @@ pub fn view(state: &State, theme: Theme) -> Element<'_, Message> {
 }
 
 fn biometric(state: &State, theme: Theme) -> Element<'_, Message> {
-    let importer = column![
-        labels::muted(
-            theme,
-            "This app cannot reach a device by itself. Export the punch log from the device software and paste it here: code, YYYY-MM-DD HH:MM",
-            typography::caption(),
-        ),
-        text_input("3, 2026-11-26 09:02", &state.punch_text)
-            .on_input(Message::PunchText)
-            .style(inputs::text(theme))
-            .size(typography::form_input())
-            .padding([spacing::SPACE_10, spacing::SPACE_12])
-            .width(Length::Fill),
-        button(text("Import punches").size(typography::label()))
-            .padding([spacing::SPACE_8, spacing::SPACE_16])
-            .style(button_style::primary(theme))
-            .on_press(Message::ImportPunches),
-    ]
-    .spacing(spacing::SPACE_8);
+    let devices: Vec<String> = state.list.records.iter().map(|r| r.name.clone()).collect();
+    let device = if state.punch_device.is_empty() { devices.first().cloned().unwrap_or_default() } else { state.punch_device.clone() };
+    let punch_log = iced::widget::text_editor(state.punch_text.content())
+        .on_action(Message::PunchText)
+        .style(inputs::text_edit(theme))
+        .size(typography::form_input())
+        .padding([spacing::SPACE_10, spacing::SPACE_12])
+        .height(Length::Fixed(spacing::grown(spacing::TEXT_AREA_HEIGHT)));
+    let importer = card_blocks::grid(
+        vec![
+            (1, card_blocks::field(theme, "Device", dropdown::form_select(theme, devices, Some(device), Message::PunchDevice).into(), 1)),
+            (2, card_blocks::field(theme, "Punch log", punch_log.into(), 1)),
+        ],
+        3,
+    );
+    let note = container(
+        text("This app cannot reach a physical device by itself. Export the punch log from your device software as CSV (employee code, date and time) and paste it below. Each employee code is the number in the employee ID (EMP-003 is code 3) unless set otherwise. The first punch of a day is the in-time and the last punch is the out-time.")
+            .size(typography::label())
+            .color(theme.text_primary()),
+    )
+    .padding(spacing::SPACE_16)
+    .width(Length::Fill)
+    .style(panels::card(theme, states::RADIUS_LG));
+    let gutter = iced::Padding { top: 0.0, right: spacing::page_gutter(), bottom: 0.0, left: spacing::page_gutter() };
     column![
+        container(note).padding(gutter),
         master_list_view::view_embedded(&state.list, theme).map(Message::List),
-        container(panels::section_card(theme, "Import punch log", "First punch of a day is in, the last is out", importer.into()))
-            .padding([0.0, spacing::LG]),
+        container(card_blocks::card(theme, "Import punches", "One punch per line: code, YYYY-MM-DD HH:MM. Example: 3, 2026-11-25 08:57", importer)).padding(gutter),
+        container(row![Space::with_width(Length::Fill), list_page::tool_button(theme, "Import and update attendance", Message::ImportPunches)]).padding(gutter),
     ]
     .spacing(spacing::SPACE_16)
     .into()
 }
 
 fn payroll(state: &State, theme: Theme) -> Element<'_, Message> {
+    let gutter = iced::Padding { top: 0.0, right: spacing::page_gutter(), bottom: 0.0, left: spacing::page_gutter() };
     let controls = row![
-        button(text("Generate this month's payroll").size(typography::label()))
-            .padding([spacing::SPACE_8, spacing::SPACE_16])
-            .style(button_style::primary(theme))
-            .on_press(Message::GeneratePayroll),
-        button(
-            text(if state.auto_post {
-                "Post to accounts automatically: On"
-            } else {
-                "Post to accounts automatically: Off"
-            })
-            .size(typography::label())
-        )
-        .padding([spacing::SPACE_8, spacing::SPACE_16])
-        .style(button_style::mode(theme, state.auto_post))
-        .on_press(Message::ToggleAutoPost),
+        container(list_page::tool_button(theme, "Generate this month's payroll", Message::GeneratePayroll)).width(Length::FillPortion(1)),
+        card_blocks::check_field(theme, "Post to accounts automatically when approved".into(), state.auto_post, Message::ToggleAutoPost),
     ]
-    .spacing(spacing::SPACE_8);
-    column![
-        container(controls).padding([0.0, spacing::LG]),
-        workflow_view::view(&state.workflow, theme).map(Message::Workflow),
-    ]
-    .spacing(spacing::SPACE_8)
-    .into()
+    .spacing(spacing::SPACE_16)
+    .align_y(Alignment::End);
+    let run = card_blocks::card(
+        theme,
+        "Payroll run",
+        "Paid days are working days (Monday to Saturday) minus absent days and half days. Leave is paid. Only approved bonus, overtime and deductions are included. Loan and advance instalments, tax and deduction rules are added automatically.",
+        controls.into(),
+    );
+    column![container(run).padding(gutter), workflow_view::view(&state.workflow, theme).map(Message::Workflow)]
+        .spacing(spacing::SPACE_16)
+        .into()
 }
 
 fn payslips(state: &State, theme: Theme) -> Element<'_, Message> {
@@ -1027,60 +1226,39 @@ fn payslips(state: &State, theme: Theme) -> Element<'_, Message> {
             panels::empty_state(theme, crate::frontend::components::icons::NAV_PAYROLL, "No payroll records yet", Some("Generate payroll first."), None),
         );
     }
-    let options: Vec<String> = state
-        .payrolls
-        .iter()
-        .map(|p| format!("{} · {}", p.get("Employee Name"), p.get("Period")))
-        .collect();
+    let options: Vec<String> = state.payrolls.iter().map(|p| format!("{} · {}", p.get("Employee Name"), p.get("Period"))).collect();
     let selected = state.payslip.and_then(|i| options.get(i).cloned());
-    let options_for_pick = options.clone();
-    let picker = pick_list(options, selected, move |choice| {
-        Message::Payslip(options_for_pick.iter().position(|o| *o == choice).unwrap_or(0))
-    })
-    .style(dropdown::style(theme))
-    .menu_style(dropdown::dropdown_menu(theme))
-    .padding([spacing::SPACE_10, spacing::SPACE_12])
-    .width(Length::Fixed(spacing::SEARCH_WIDTH));
-    let languages = [PayslipLanguage::English, PayslipLanguage::RomanUrdu]
-        .iter()
-        .fold(row![].spacing(spacing::SPACE_8), |strip, lang| {
-            strip.push(
-                button(text(lang.label()).size(typography::label()))
-                    .padding([spacing::SPACE_8, spacing::SPACE_14])
-                    .style(button_style::mode(theme, *lang == state.language))
-                    .on_press(Message::Language(*lang)),
-            )
-        });
-    let slip: Element<'_, Message> = match state.payslip.and_then(|i| state.payrolls.get(i)) {
-        Some(payroll) => {
-            let (title, lines) = payslip_lines(payroll, state.language);
-            let mut body = column![].spacing(spacing::SPACE_4);
-            for line in lines {
-                body = body.push(text(line).size(typography::label()).font(fonts::MONO));
-            }
-            panels::section_card(theme, title, payroll.get("Period").to_string(), body.into())
-        }
-        None => labels::muted(theme, "Choose a payroll record.", typography::label()).into(),
-    };
-    scrollable(
-        column![
+    let for_pick = options.clone();
+    let picker = dropdown::form_select(theme, options, selected, move |choice| Message::Payslip(for_pick.iter().position(|o| *o == choice).unwrap_or(0)));
+    let languages: Vec<String> = [PayslipLanguage::English, PayslipLanguage::RomanUrdu].iter().map(|l| l.label().to_string()).collect();
+    let language = dropdown::form_select(theme, languages, Some(state.language.label().to_string()), |label| {
+        Message::Language(if label == PayslipLanguage::RomanUrdu.label() { PayslipLanguage::RomanUrdu } else { PayslipLanguage::English })
+    });
+    let template = card_blocks::card(
+        theme,
+        "Payslip template",
+        "Choose what appears on every payslip. The preview below updates at once.",
+        card_blocks::grid(vec![(1, card_blocks::field(theme, "Language", language.into(), 1))], 4),
+    );
+    let preview = card_blocks::card(theme, "Preview", "", card_blocks::grid(vec![(1, card_blocks::field(theme, "Employee and month", picker.into(), 1))], 4));
+    let mut page = column![template, preview].spacing(spacing::SPACE_16);
+    if let Some(payroll) = state.payslip.and_then(|i| state.payrolls.get(i)) {
+        let (title, lines) = payslip_lines(payroll, state.language);
+        page = page.push(
             row![
-                picker,
-                languages,
-                button(text("Download PDF").size(typography::label()))
-                    .padding([spacing::SPACE_8, spacing::SPACE_16])
-                    .style(button_style::outlined(theme, false))
-                    .on_press(Message::DownloadPayslip),
+                text(format!("{} · {}", payroll.get("Employee Name"), payroll.get("Period"))).size(typography::label()).font(fonts::SEMIBOLD).color(theme.text_primary()),
+                Space::with_width(Length::Fill),
+                list_page::tool_button(theme, "Download PDF", Message::DownloadPayslip),
             ]
-            .spacing(spacing::SPACE_12)
             .align_y(Alignment::Center),
-            slip,
-        ]
-        .spacing(spacing::SPACE_16)
-        .padding(spacing::LG),
-    )
-    .height(Length::Fill)
-    .into()
+        );
+        let mut body = column![].spacing(spacing::SPACE_4);
+        for line in lines {
+            body = body.push(text(line).size(typography::label()).font(fonts::MONO));
+        }
+        page = page.push(card_blocks::card(theme, &title, payroll.get("Period"), body.into()));
+    }
+    scrollable(container(page).padding(iced::Padding { top: 0.0, right: spacing::page_gutter(), bottom: spacing::page_gutter(), left: spacing::page_gutter() })).height(Length::Fill).into()
 }
 
 #[cfg(test)]
@@ -1134,7 +1312,7 @@ mod tests {
             assert!(overlay(&state, theme).is_none(), "the overview has no dialog");
         }
         update(&mut state, Message::Group(1), &ctx);
-        update(&mut state, Message::List(master_list_view::Message::Add), &ctx);
+        update(&mut state, Message::AttAdd(None), &ctx);
         for theme in [Theme::Light, Theme::Dark] {
             assert!(overlay(&state, theme).is_some());
         }
@@ -1332,10 +1510,91 @@ mod tests {
         }
         update(&mut state, Message::Group(1), &ctx);
         update(&mut state, Message::AttAdd(Some("Hira Malik".into())), &ctx);
-        let editing = state.list.editing.clone().unwrap();
-        assert_eq!(editing.name, "Hira Malik");
-        assert_eq!(editing.values[1], "Present");
+        let dialog = state.att_dlg.clone().unwrap();
+        assert_eq!((dialog.employee.as_str(), dialog.status.as_str(), dialog.in_time.as_str()), ("Hira Malik", "Present", "09:00"));
         assert!(overlay(&state, Theme::Dark).is_some());
+    }
+
+    #[test]
+    fn a_day_opens_the_editor_whose_edit_and_add_open_the_mark_attendance_dialog() {
+        let ctx = ctx();
+        let docs = DocumentService::new(ctx.db.clone());
+        for first in ["Hira", "Omar"] {
+            let mut e = Document::new(1, Kind::Employee);
+            e.set("First Name", first);
+            e.set("Last Name", "X");
+            e.status = "Active".into();
+            docs.save(&e).unwrap();
+        }
+        let mut state = load(&ctx);
+        update(&mut state, Message::Group(1), &ctx);
+        update(&mut state, Message::Page(0), &ctx);
+        let names = active_names(&state.team);
+        assert_eq!(names.len(), 2);
+        update(&mut state, Message::AttOpen(names[0].clone()), &ctx);
+        update(&mut state, Message::AttEmployee(-1), &ctx);
+        assert_eq!(state.att_employee.as_ref(), Some(&names[0]), "the first employee has no previous");
+        update(&mut state, Message::AttEmployee(1), &ctx);
+        assert_eq!(state.att_employee.as_ref(), Some(&names[1]));
+        update(&mut state, Message::AttEmployee(1), &ctx);
+        assert_eq!(state.att_employee.as_ref(), Some(&names[1]), "the last employee has no next");
+        let (stats, days) = hr_pages::editor_days(&state, &names[1], chrono::NaiveDate::from_ymd_opt(2026, 11, 26).unwrap());
+        state.month = "2026-11".into();
+        let (stats2, days2) = hr_pages::editor_days(&state, &names[1], chrono::NaiveDate::from_ymd_opt(2026, 11, 26).unwrap());
+        let _ = (stats, days);
+        assert_eq!(days2.len(), 26, "a card per day up to today");
+        assert_eq!(stats2.iter().find(|(k, _)| k == "Holiday").unwrap().1, 4, "Sundays 1, 8, 15 and 22");
+        update(&mut state, Message::AttAdd(None), &ctx);
+        assert!(state.att_dlg.as_ref().unwrap().pick_employee);
+        update(&mut state, Message::Picker(DATE_ATT_FROM), &ctx);
+        assert_eq!(state.picker.open, Some(DATE_ATT_FROM));
+        for theme in [Theme::Light, Theme::Dark] {
+            assert!(overlay(&state, theme).is_some());
+        }
+        update(&mut state, Message::Pick(DATE_ATT_FROM, chrono::NaiveDate::from_ymd_opt(2026, 11, 2)), &ctx);
+        update(&mut state, Message::Pick(DATE_ATT_TO, chrono::NaiveDate::from_ymd_opt(2026, 11, 3)), &ctx);
+        update(&mut state, Message::DlgEmployee(names[1].clone()), &ctx);
+        update(&mut state, Message::DlgStatus("Absent".into()), &ctx);
+        update(&mut state, Message::DlgIn(String::new()), &ctx);
+        update(&mut state, Message::DlgOut(String::new()), &ctx);
+        update(&mut state, Message::DlgSave, &ctx);
+        assert!(state.att_dlg.is_none(), "{:?}", state.att_dlg);
+        assert_eq!(state.list.records.len(), 2);
+        update(&mut state, Message::AttEdit("2026-11-03".into()), &ctx);
+        let dialog = state.att_dlg.as_ref().unwrap();
+        assert_eq!((dialog.from.as_str(), dialog.status.as_str(), dialog.pick_employee), ("2026-11-03", "Absent", false));
+        update(&mut state, Message::DlgIn("10:00".into()), &ctx);
+        update(&mut state, Message::DlgOut("09:00".into()), &ctx);
+        update(&mut state, Message::DlgSave, &ctx);
+        assert_eq!(state.att_dlg.as_ref().unwrap().errors, vec!["Out-time must be after in-time.".to_string()]);
+        update(&mut state, Message::DlgCancel, &ctx);
+        update(&mut state, Message::AttClose, &ctx);
+        assert!(overlay(&state, Theme::Dark).is_none());
+    }
+
+    #[test]
+    fn the_report_notification_and_increment_dates_come_from_pickers() {
+        let ctx = ctx();
+        let mut state = load(&ctx);
+        update(&mut state, Message::Page(1), &ctx);
+        update(&mut state, Message::Picker(DATE_REPORT_FROM), &ctx);
+        let _: Element<'_, Message> = view(&state, Theme::Dark);
+        update(&mut state, Message::Pick(DATE_REPORT_FROM, chrono::NaiveDate::from_ymd_opt(2026, 11, 1)), &ctx);
+        assert_eq!(state.rep_from, "2026-11-01");
+        assert_eq!(state.picker.open, None);
+        update(&mut state, Message::Page(2), &ctx);
+        update(&mut state, Message::Picker(DATE_NOTICE), &ctx);
+        let _: Element<'_, Message> = view(&state, Theme::Light);
+        update(&mut state, Message::Pick(DATE_NOTICE, chrono::NaiveDate::from_ymd_opt(2026, 12, 1)), &ctx);
+        assert_eq!(state.nf.date, "2026-12-01");
+        update(&mut state, Message::Pick(DATE_NOTICE, None), &ctx);
+        assert_eq!(state.nf.date, "");
+        update(&mut state, Message::Group(2), &ctx);
+        for page in 0..GROUPS[2].1.len() {
+            update(&mut state, Message::Page(page), &ctx);
+            update(&mut state, Message::Picker(DATE_INCREMENT), &ctx);
+            let _: Element<'_, Message> = view(&state, Theme::Dark);
+        }
     }
 
     #[test]
@@ -1360,7 +1619,7 @@ mod tests {
         assert_eq!(n.to_record(1), Err("Enter a title."));
         n.title = " Eid ".into();
         assert_eq!(n.to_record(1), Err("Write a message."));
-        n.msg = "Office closed".into();
+        n.msg = Editor::new("Office closed");
         assert_eq!(n.to_record(1), Err("Choose at least one department or employee."));
         n.depts.push("Sales".into());
         n.app = false;
@@ -1383,7 +1642,7 @@ mod tests {
         update(&mut state, Message::NfSave, &ctx);
         assert_eq!(state.nf_error.as_deref(), Some("Enter a title."));
         update(&mut state, Message::NfTitle("Eid".into()), &ctx);
-        update(&mut state, Message::NfMessage("Closed".into()), &ctx);
+        update(&mut state, Message::NfMessage(iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste("Closed".to_string().into()))), &ctx);
         update(&mut state, Message::NfDept("Sales".into()), &ctx);
         update(&mut state, Message::NfDept("Sales".into()), &ctx);
         assert!(state.nf.depts.is_empty(), "a second press unticks");

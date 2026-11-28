@@ -43,9 +43,10 @@ fn field<'a>(record: &'a MasterRecord, name: &str) -> &'a str {
 
 fn set_field(record: &mut MasterRecord, name: &str, value: impl Into<String>) {
     if let Some(i) = record.list.fields().iter().position(|f| *f == name) {
-        if let Some(slot) = record.values.get_mut(i) {
-            *slot = value.into();
+        if record.values.len() <= i {
+            record.values.resize(i + 1, String::new());
         }
+        record.values[i] = value.into();
     }
 }
 
@@ -693,6 +694,85 @@ impl HrService {
         Ok((created, skipped, problems))
     }
 
+    /// The artifact's `attSave`: marks `status` (with the in and out times
+    /// and a note) for the employee on each day from `from` to `to`,
+    /// skipping Sundays and replacing a day's earlier mark. A Present mark
+    /// whose in-time is past the employee's shift start plus grace becomes
+    /// Late. Returns the number of days marked.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mark_attendance_range(
+        &self,
+        company: i64,
+        employee: &str,
+        from: &str,
+        to: &str,
+        today: NaiveDate,
+        status: &str,
+        in_time: &str,
+        out_time: &str,
+        note: &str,
+    ) -> AppResult<usize> {
+        use chrono::Datelike;
+        if employee.trim().is_empty() {
+            return invalid("Choose the employee.");
+        }
+        let (Ok(from), Ok(to)) = (parse_date(from), parse_date(to)) else {
+            return invalid("Choose the dates.");
+        };
+        if to < from {
+            return invalid("The end date cannot be before the start date.");
+        }
+        if to > today {
+            return invalid("You cannot mark a future date.");
+        }
+        let time = |t: &str| chrono::NaiveTime::parse_from_str(t.trim(), "%H:%M").ok();
+        let (first, last) = (time(in_time), time(out_time));
+        if status == "Present" && first.is_none() {
+            return invalid("Present needs an in-time.");
+        }
+        if first.zip(last).is_some_and(|(a, b)| b <= a) {
+            return invalid("Out-time must be after in-time.");
+        }
+        let (start, grace) = DocumentService::new(self.db.clone())
+            .list(company, Kind::Employee)?
+            .iter()
+            .find(|e| format!("{} {}", e.get("First Name"), e.get("Last Name")).trim() == employee)
+            .and_then(|e| self.shift_of(company, e))
+            .map(|sh| {
+                (
+                    chrono::NaiveTime::parse_from_str(field(&sh, "Start"), "%H:%M").unwrap_or_else(|_| chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap()),
+                    field(&sh, "Grace minutes").parse::<i64>().unwrap_or(15),
+                )
+            })
+            .unwrap_or_else(|| (chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap(), 15));
+        let mark = match (status, first) {
+            ("Present", Some(first)) => hr_rules::attendance_status(start, grace, first),
+            _ => status,
+        };
+        let existing = self.lists.list(company, ListKind::Attendance)?;
+        let (mut day, mut count) = (from, 0);
+        while day <= to {
+            if day.weekday() != chrono::Weekday::Sun {
+                let date = day.to_string();
+                let mut row = existing
+                    .iter()
+                    .find(|a| a.name == employee && field(a, "Date") == date)
+                    .cloned()
+                    .unwrap_or_else(|| MasterRecord::new(company, ListKind::Attendance));
+                row.name = employee.to_string();
+                set_field(&mut row, "Date", date);
+                set_field(&mut row, "Status", mark);
+                set_field(&mut row, "In time", in_time.trim());
+                set_field(&mut row, "Out time", out_time.trim());
+                set_field(&mut row, "Note", note.trim());
+                self.lists.save(&row)?;
+                count += 1;
+            }
+            day += chrono::Duration::days(1);
+        }
+        Ok(count)
+    }
+
     /// Approved leave marks attendance: Leave when paid, Absent when unpaid.
     fn mark_attendance(&self, company: i64, request: &MasterRecord) -> AppResult<()> {
         let from = parse_date(field(request, "From"))?;
@@ -949,6 +1029,35 @@ mod tests {
         set_field(&mut r, "From", from);
         set_field(&mut r, "To", to);
         r
+    }
+
+    #[test]
+    fn marking_a_range_skips_sundays_replaces_marks_and_flags_late_arrivals() {
+        let (s, c) = setup();
+        let today = d("2026-11-26");
+        // 2026-11-21 is a Saturday, 22 a Sunday, 23 a Monday.
+        let n = s.mark_attendance_range(c, "Hira Malik", "2026-11-21", "2026-11-23", today, "Present", "09:40", "18:00", "Traffic").unwrap();
+        assert_eq!(n, 2);
+        let rows = s.list(c, ListKind::Attendance).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| field(r, "Status") == "Late" && field(r, "Note") == "Traffic"));
+        let again = s.mark_attendance_range(c, "Hira Malik", "2026-11-23", "2026-11-23", today, "Absent", "", "", "").unwrap();
+        assert_eq!(again, 1);
+        let rows = s.list(c, ListKind::Attendance).unwrap();
+        assert_eq!(rows.len(), 2, "the day's mark is replaced, not added");
+        assert!(rows.iter().any(|r| field(r, "Date") == "2026-11-23" && field(r, "Status") == "Absent"));
+    }
+
+    #[test]
+    fn marking_attendance_checks_the_dates_and_times() {
+        let (s, c) = setup();
+        let today = d("2026-11-26");
+        let bad = |from: &str, to: &str, status: &str, a: &str, b: &str| s.mark_attendance_range(c, "Hira Malik", from, to, today, status, a, b, "").unwrap_err().to_string();
+        assert!(bad("", "2026-11-23", "Absent", "", "").contains("Choose the dates"));
+        assert!(bad("2026-11-24", "2026-11-23", "Absent", "", "").contains("end date"));
+        assert!(bad("2026-11-27", "2026-11-27", "Absent", "", "").contains("future"));
+        assert!(bad("2026-11-23", "2026-11-23", "Present", "", "").contains("in-time"));
+        assert!(bad("2026-11-23", "2026-11-23", "Absent", "10:00", "09:00").contains("Out-time"));
     }
 
     #[test]

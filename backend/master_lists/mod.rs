@@ -164,7 +164,7 @@ impl ListKind {
             Self::Shifts => spec!("shifts", "Shifts", "Working hours; late marking and overtime use them.", "SH", "Shift name", &["Start", "End", "Grace minutes", "Break minutes"], &["Grace minutes", "Break minutes"], &[], &[]),
             Self::Holidays => spec!("holidays", "Holidays", "Paid days off; they show as Off in attendance.", "HOL", "Holiday", &["Date", "Type"], &[], &["Date"], &[("Type", &["Public", "Company", "Optional"])]),
             Self::LeaveTypes => spec!("leave_types", "Leave types", "Days per year, paid or unpaid, carry forward and encashment.", "LT", "Leave type", &["Days per year", "Paid", "Carry forward days", "Encashable"], &["Days per year", "Carry forward days"], &[], &[("Paid", YES_NO), ("Encashable", YES_NO)]),
-            Self::Attendance => spec!("attendance", "Attendance", "One status per employee per day.", "ATT", "Employee", &["Date", "Status", "In time", "Out time"], &[], &["Date"], &[("Status", &["Present", "Late", "Half Day", "Absent", "Leave", "Off"])]),
+            Self::Attendance => spec!("attendance", "Attendance", "One status per employee per day.", "ATT", "Employee", &["Date", "Status", "In time", "Out time", "Note"], &[], &["Date"], &[("Status", &["Present", "Late", "Half Day", "Absent", "Leave", "Off"])]),
             Self::LeaveRequests => spec!("leave_requests", "Leave requests", "Requests move through one or two approval levels.", "LR", "Employee", &["Leave type", "From", "To", "Days", "Levels", "Status", "Reason", "History"], &["Days"], &["From", "To"], &[("Levels", &["1", "2"]), ("Status", &["Pending Manager", "Pending HR", "Approved", "Rejected", "Cancelled"])]),
             Self::EmployeeDocuments => spec!("employee_documents", "Documents", "Employees' papers; expired ones are flagged.", "DOC", "Employee", &["Type", "Number", "Issue date", "Expiry date", "File name"], &[], &["Issue date", "Expiry date"], &[]),
             Self::Contracts => spec!("contracts", "Contracts", "Terms of employment and notice periods.", "CON", "Employee", &["Type", "Start date", "End date", "Probation days", "Notice days", "Terms", "Status"], &["Probation days", "Notice days"], &["Start date", "End date"], &[("Type", &["Permanent", "Fixed term", "Probation", "Part-time", "Consultant"]), ("Status", &["Active", "Ended", "Renewed"])]),
@@ -179,7 +179,7 @@ impl ListKind {
             Self::DeductionRules => spec!("deduction_rules", "Deduction rules", "Fixed or percent deductions taken in payroll.", "DR", "Rule", &["Kind", "Value", "Monthly cap", "Active"], &["Value", "Monthly cap"], &[], &[("Kind", &["Fixed", "Percent"]), ("Active", YES_NO)]),
             Self::Notifications => spec!("notifications", "Notifications", "Saved in the app; sending needs a mail or SMS service.", "NT", "Subject", &["Recipient", "Channel", "Message", "Status", "Type", "Priority", "Send date"], &[], &["Send date"], &[("Channel", &["Email", "SMS", "In-app"]), ("Status", &["Draft", "Saved", "Read"]), ("Type", &["Info", "Reminder", "Warning", "Holiday"]), ("Priority", &["Low", "Normal", "High"])]),
             Self::LunchBookings => spec!("lunch_bookings", "Lunch booking", "Three tables with four seats each.", "LB", "Employee", &["Date", "Table"], &[], &["Date"], &[("Table", &["1", "2", "3"])]),
-            Self::PrintTemplates => spec!("print_templates", "Document templates", "How documents print: header, footer, QR code, barcode, watermark, page.", "TPL", "Template name", &["Document type", "Header text", "Footer text", "Show QR code", "Show barcode", "Watermark", "Page size", "Orientation"], &[], &[], &[("Document type", &["Invoice", "Quotation", "Purchase Order", "Delivery Challan", "Receipt", "Payment Voucher", "Credit Note", "Debit Note"]), ("Show QR code", YES_NO), ("Show barcode", YES_NO), ("Watermark", &["None", "Draft", "Paid", "Overdue"]), ("Page size", &["A3", "A4", "A5", "Letter", "Thermal 80mm", "Thermal 58mm"]), ("Orientation", &["Portrait", "Landscape"])]),
+            Self::PrintTemplates => spec!("print_templates", "Document templates", "How documents print: header, footer, QR code, barcode, watermark, page.", "TPL", "Template name", &["Document type", "Header text", "Footer text", "Show QR code", "Show barcode", "Watermark", "Page size", "Orientation"], &[], &[], &[("Document type", &["Invoice", "Quotation", "Purchase Order", "Delivery Challan", "Receipt", "Payment Voucher", "Credit Note", "Debit Note"]), ("Show QR code", YES_NO), ("Show barcode", YES_NO), ("Watermark", &["None", "Automatic", "Draft", "Paid", "Overdue", "Custom"]), ("Page size", &["A3", "A4", "A5", "Letter", "Thermal 80mm", "Thermal 58mm", "Custom"]), ("Orientation", &["Portrait", "Landscape"])]),
             Self::EmailTemplates => spec!("email_templates", "Email templates", "Invoice, quotation and reminder emails with merge fields like {{customer}}, {{number}}, {{amount}}, {{due}}.", "ET", "Template name", &["Template type", "Subject", "Body"], &[], &[], &[("Template type", &["Invoice", "Quotation", "Payment reminder"])]),
             Self::Separations => spec!("separations", "Separation", "Resignation or termination, clearance, then settlement.", "SEP", "Employee", &["Type", "Request date", "Last working day", "Reason", "Status", "Clearance"], &[], &["Request date", "Last working day"], &[("Type", &["Resignation", "Termination"]), ("Status", &["Submitted", "Approved", "Clearance", "Settled", "Rejected"])]),
         }
@@ -232,7 +232,7 @@ impl ListKind {
         !self.name_is_employee()
             && !matches!(
                 self,
-                Self::SalaryStructures | Self::Notifications | Self::IncrementRuns
+                Self::SalaryStructures | Self::Notifications | Self::IncrementRuns | Self::PrintTemplates
             )
     }
 
@@ -371,6 +371,7 @@ impl MasterListRepository {
             )));
         }
         record.name = record.name.trim().to_string();
+        let before = record.id.and_then(|id| self.list(record.company_id, record.list).ok()?.into_iter().find(|r| r.id == Some(id)));
         match record.id {
             Some(id) => {
                 self.db.with_connection(|c| {
@@ -402,14 +403,18 @@ impl MasterListRepository {
                 record.id = Some(id);
             }
         }
-        crate::backend::audit::audit_logs::record_change(
-            &self.db,
-            None,
-            "list_saved",
-            record.list.title(),
-            &record.code,
-            &record.name,
-        );
+        match before {
+            Some(before) => {
+                let mut changes: Vec<(String, String, String)> = vec![(record.list.name_label().to_string(), before.name.clone(), record.name.clone())];
+                for (i, field) in record.list.fields().iter().enumerate() {
+                    changes.push((field.to_string(), before.values.get(i).cloned().unwrap_or_default(), values[i].clone()));
+                }
+                changes.push(("Status".to_string(), before.status.clone(), record.status.clone()));
+                let refs: Vec<(&str, &str, &str)> = changes.iter().map(|(f, o, n)| (f.as_str(), o.as_str(), n.as_str())).collect();
+                crate::backend::audit::audit_logs::record_field_changes(&self.db, None, "list_updated", record.list.title(), &record.code, &refs);
+            }
+            None => crate::backend::audit::audit_logs::record_change(&self.db, None, "list_created", record.list.title(), &record.code, &record.name),
+        }
         Ok(record)
     }
 

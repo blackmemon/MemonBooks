@@ -418,6 +418,8 @@ pub enum FieldKind<'a, M> {
     /// A taller box (`textarea`, three lines), edited with iced's editor.
     Area(&'a Editor, Box<dyn Fn(text_editor::Action) -> M + 'a>),
     Select(Vec<String>),
+    /// Any other input (a date picker with its calendar), shown as given.
+    Custom(Element<'a, M>),
 }
 
 pub struct Field<'a, M> {
@@ -457,6 +459,7 @@ pub(crate) fn field_view<'a, M: Clone + 'a>(theme: Theme, f: Field<'a, M>) -> (E
             .padding([spacing::SPACE_10, spacing::SPACE_12])
             .height(Length::Fixed(spacing::grown(AREA_HEIGHT)))
             .into(),
+        FieldKind::Custom(element) => element,
         FieldKind::Text => {
             let on_input = f.on_input;
             text_input("", &f.value)

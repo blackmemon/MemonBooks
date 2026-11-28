@@ -3,7 +3,7 @@
 //! with its editor, Reports (filter form and table), Notifications (compose
 //! form and saved list) and Meet the team.
 
-use iced::widget::{button, column, container, row, scrollable, text, text_input, Space};
+use iced::widget::{button, column, container, row, scrollable, stack, text, text_input, Space};
 use iced::{Alignment, Element, Length};
 
 use crate::backend::master_lists::{hr_reports, MasterRecord};
@@ -13,9 +13,9 @@ use crate::frontend::components::badges::BadgeTone;
 use crate::frontend::components::card_blocks::{self, Cell, Col, Table};
 use crate::frontend::components::colors::Theme;
 use crate::frontend::components::{
-    button as button_style, dropdown, fonts, icons, inputs, labels, list_page, panels, spacing, states, tabs, typography,
+    button as button_style, calendar, datepicker, dialogs, dropdown, fonts, icons, inputs, labels, list_page, panels, record_drawer, spacing, states, tabs, typography,
 };
-use crate::frontend::views::hr::hr_admin_view::{headcount_field, Message, State};
+use crate::frontend::views::hr::hr_admin_view::{headcount_field, AttDialog, Message, State, DATE_ATT_FROM, DATE_ATT_TO, DATE_NOTICE, DATE_REPORT_FROM, DATE_REPORT_TO};
 
 /// The day letters over the grid's day numbers, Sunday first.
 const WEEKDAYS: [&str; 7] = ["S", "M", "T", "W", "T", "F", "S"];
@@ -305,59 +305,161 @@ pub fn attendance(state: &State, theme: Theme) -> Element<'_, Message> {
         }
     };
     let grid_card = container(body).padding(spacing::SPACE_20).width(Length::Fill).style(panels::card(theme, states::RADIUS_LG));
-    let mut page = column![bar, month_card, grid_card].spacing(spacing::SPACE_16);
-    if let Some(editor) = attendance_editor(state, theme) {
-        page = page.push(editor);
+    scroll(column![bar, month_card, grid_card].spacing(spacing::SPACE_16).into())
+}
+
+/// The statuses of the editor's filter, as the artifact's select lists them.
+const EDITOR_STATUSES: [&str; 7] = ["All", "Present", "Late", "Half Day", "Absent", "Leave", "Holiday"];
+
+fn clock_minutes(text: &str) -> Option<i64> {
+    let t = chrono::NaiveTime::parse_from_str(text.trim(), "%H:%M").ok()?;
+    Some(i64::from(chrono::Timelike::hour(&t)) * 60 + i64::from(chrono::Timelike::minute(&t)))
+}
+
+fn tone_for(status: &str) -> Tone {
+    match status {
+        "Absent" => Tone::Absent,
+        "Leave" => Tone::Leave,
+        "Half Day" => Tone::Half,
+        "Late" => Tone::Late,
+        "Holiday" | "Off" => Tone::Off,
+        _ => Tone::Present,
     }
-    scroll(page.into())
 }
 
-/// `hrAttEditor`: the chosen employee's marked days of the month, each
-/// opening the shared edit dialog.
-fn attendance_editor(state: &State, theme: Theme) -> Option<Element<'_, Message>> {
-    let who = state.att_employee.as_ref()?;
-    let rows: Vec<Vec<Cell<Message>>> = state
-        .list
-        .records
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| &r.name == who && value(r, "Date").starts_with(state.month.as_str()))
-        .map(|(i, r)| {
-            let tone = match value(r, "Status") {
-                "Absent" => BadgeTone::Negative,
-                "Present" => BadgeTone::Positive,
-                "Off" => BadgeTone::Neutral,
-                _ => BadgeTone::Warning,
-            };
-            vec![
-                Cell::Link(value(r, "Date").to_string(), Message::AttEdit(i)),
-                Cell::Tag(value(r, "Status").to_string(), tone),
-                Cell::Text(value(r, "In time").to_string()),
-                Cell::Text(value(r, "Out time").to_string()),
-            ]
+/// The day cards of `who` for the month, newest first, up to `today`, with
+/// the count of each status (before the status filter, as the artifact).
+pub fn editor_days(state: &State, who: &str, today: chrono::NaiveDate) -> (Vec<(String, usize)>, Vec<attendance_grid::DayCard<Message>>) {
+    use chrono::Datelike;
+    const LOW: i64 = 8 * 60;
+    const HIGH: i64 = 20 * 60;
+    let mut counts: Vec<(String, usize)> = ["Present", "Late", "Half Day", "Absent", "Leave", "Holiday"].iter().map(|k| (k.to_string(), 0)).collect();
+    let mut days = Vec::new();
+    let Some(first) = chrono::NaiveDate::parse_from_str(&format!("{}-01", state.month), "%Y-%m-%d").ok() else {
+        return (counts, days);
+    };
+    let mut date = first;
+    let mut all = Vec::new();
+    while date.month() == first.month() {
+        all.push(date);
+        date += chrono::Duration::days(1);
+    }
+    for date in all.into_iter().rev().filter(|d| *d <= today) {
+        let key = date.to_string();
+        let record = state.list.records.iter().find(|r| r.name == who && value(r, "Date") == key);
+        let sunday = date.weekday() == chrono::Weekday::Sun;
+        let status = if sunday { "Holiday".to_string() } else { record.map_or("Present", |r| value(r, "Status")).to_string() };
+        if let Some(c) = counts.iter_mut().find(|(k, _)| *k == status) {
+            c.1 += 1;
+        }
+        if state.att_filter != "All" && state.att_filter != status {
+            continue;
+        }
+        let (clock_in, clock_out, note) = record.map_or(("", "", ""), |r| (value(r, "In time"), value(r, "Out time"), value(r, "Note")));
+        let (a, b) = (clock_minutes(clock_in), clock_minutes(clock_out));
+        let worked = a.zip(b).filter(|(a, b)| b > a);
+        let fraction = |m: i64| (m - LOW) as f32 / (HIGH - LOW) as f32;
+        days.push(attendance_grid::DayCard {
+            title: format!("{key} · {}", date.format("%a")),
+            badge: status.clone(),
+            tone: tone_for(&status),
+            note: note.to_string(),
+            clock_in: if clock_in.is_empty() { "—".into() } else { clock_in.into() },
+            clock_out: if clock_out.is_empty() { "—".into() } else { clock_out.into() },
+            duration: worked.map_or("—".to_string(), |(a, b)| format!("{}h {}m", (b - a) / 60, (b - a) % 60)),
+            span: worked.map(|(a, b)| {
+                let start = fraction(a.max(LOW)).max(0.0);
+                let end = fraction(b.min(HIGH)).max(start + 0.02).min(1.0);
+                (start, end)
+            }),
+            on_edit: (!sunday).then_some(Message::AttEdit(key)),
+        });
+    }
+    (counts, days)
+}
+
+/// `hrAttEditor`, the dialog a click on an employee or a day opens: the
+/// employee's days of the month as cards. The Mark attendance dialog sits on
+/// top of it while open.
+pub fn attendance_overlay(state: &State, theme: Theme) -> Option<Element<'_, Message>> {
+    let editor = state.att_employee.as_ref().map(|who| {
+        let names: Vec<String> = state
+            .team
+            .iter()
+            .filter(|e| e.status == "Active")
+            .map(|e| format!("{} {}", e.get("First Name"), e.get("Last Name")).trim().to_string())
+            .collect();
+        let at = names.iter().position(|n| n == who);
+        let employee = state.team.iter().find(|e| format!("{} {}", e.get("First Name"), e.get("Last Name")).trim() == who);
+        let (stats, days) = editor_days(state, who, today());
+        let filter_options: Vec<String> = EDITOR_STATUSES.iter().map(|s| if *s == "All" { "All Status".to_string() } else { s.to_string() }).collect();
+        let chosen = if state.att_filter == "All" { "All Status".to_string() } else { state.att_filter.clone() };
+        attendance_grid::editor(attendance_grid::EditorBox {
+            theme,
+            name: who.clone(),
+            role: employee.map(|e| e.get("Designation").to_string()).unwrap_or_default(),
+            code: employee.map(|e| e.number.clone()).unwrap_or_default(),
+            phone: employee.map(|e| e.get("Phone").to_string()).filter(|p| !p.is_empty()).unwrap_or_else(|| "—".to_string()),
+            tone: at.unwrap_or(0),
+            position: format!("{} of {}", at.map_or(0, |i| i + 1), names.len()),
+            on_prev: at.filter(|i| *i > 0).map(|_| Message::AttEmployee(-1)),
+            on_next: at.filter(|i| i + 1 < names.len()).map(|_| Message::AttEmployee(1)),
+            on_close: Message::AttClose,
+            on_add: Message::AttAdd(Some(who.clone())),
+            stats,
+            month: month_title(&state.month),
+            on_month_prev: Message::MonthShift(-1),
+            on_month_next: Message::MonthShift(1),
+            status_filter: select(theme, filter_options, chosen, |v| Message::AttFilter(if v == "All Status" { "All".to_string() } else { v })),
+            days,
         })
-        .collect();
-    let role = state
-        .team
-        .iter()
-        .find(|e| format!("{} {}", e.get("First Name"), e.get("Last Name")).trim() == who)
-        .map(|e| e.get("Designation").to_string())
-        .unwrap_or_default();
-    Some(card_blocks::table(
-        theme,
-        Table {
-            title: format!("Attendance of {who}"),
-            sub: format!("{role} · {}", month_title(&state.month)),
-            buttons: vec![("Add Attendance".to_string(), Message::AttAdd(Some(who.clone()))), ("Close".to_string(), Message::AttClose)],
-            cols: vec![Col::new("Date", 2, false), Col::new("Status", 2, false), Col::new("In", 1, false), Col::new("Out", 1, false)],
-            rows,
-            foot: Vec::new(),
-            empty: "No marks this month. Days with no mark count as present.".to_string(),
-        },
-    ))
+    });
+    let dialog = state.att_dlg.as_ref().map(|d| attendance_dialog(state, theme, d));
+    match (editor, dialog) {
+        (Some(e), Some(d)) => Some(stack![e, d].into()),
+        (Some(e), None) => Some(e),
+        (None, Some(d)) => Some(d),
+        (None, None) => None,
+    }
 }
 
-fn value<'a>(record: &'a MasterRecord, field: &str) -> &'a str {
+/// A date field with its calendar panel under it while it is the open one.
+pub fn date_input<'a>(theme: Theme, state: &State, which: usize, value: &str) -> Element<'a, Message> {
+    let open = state.picker.open == Some(which);
+    let mut body = column![datepicker::field(theme, value, open, Message::Picker(which))].spacing(spacing::SPACE_6);
+    if open {
+        body = body.push(datepicker::panel(theme, state.picker, calendar::parse(value), Message::PickerShift, move |d| Message::Pick(which, d)));
+    }
+    body.into()
+}
+
+/// `attDlg`: Mark attendance for a range of days.
+fn attendance_dialog<'a>(state: &'a State, theme: Theme, d: &'a AttDialog) -> Element<'a, Message> {
+    use record_drawer::{Field, FieldKind};
+    let mut fields: Vec<Field<'a, Message>> = Vec::new();
+    if d.pick_employee {
+        let names: Vec<String> = state.team.iter().filter(|e| e.status == "Active").map(|e| format!("{} {}", e.get("First Name"), e.get("Last Name")).trim().to_string()).collect();
+        fields.push(Field::new("Employee", &d.employee, FieldKind::Select(names), Box::new(Message::DlgEmployee)));
+    }
+    fields.push(Field::new("From", &d.from, FieldKind::Custom(date_input(theme, state, DATE_ATT_FROM, &d.from)), Box::new(|_| Message::Noop)).required());
+    fields.push(Field::new("To", &d.to, FieldKind::Custom(date_input(theme, state, DATE_ATT_TO, &d.to)), Box::new(|_| Message::Noop)).required());
+    fields.push(Field::new("Status", &d.status, FieldKind::Select(["Present", "Absent", "Leave", "Half Day"].iter().map(|s| s.to_string()).collect()), Box::new(Message::DlgStatus)));
+    fields.push(Field::new("In-time", &d.in_time, FieldKind::Text, Box::new(Message::DlgIn)));
+    fields.push(Field::new("Out-time", &d.out_time, FieldKind::Text, Box::new(Message::DlgOut)));
+    fields.push(Field::new("Note", &d.note, FieldKind::Text, Box::new(Message::DlgNote)).wide());
+    dialogs::form(dialogs::Form {
+        theme,
+        title: "Mark attendance".into(),
+        subtitle: d.employee.clone(),
+        fields,
+        errors: d.errors.clone(),
+        cancel: Message::DlgCancel,
+        save_label: "Save".into(),
+        on_save: Message::DlgSave,
+    })
+}
+
+pub fn value<'a>(record: &'a MasterRecord, field: &str) -> &'a str {
     record.list.fields().iter().position(|f| *f == field).and_then(|i| record.values.get(i)).map_or("", String::as_str)
 }
 
@@ -372,8 +474,8 @@ pub fn reports(state: &State, theme: Theme) -> Element<'_, Message> {
     let fields = vec![
         (1, card_blocks::field(theme, "Report", select(theme, names.clone(), chosen, move |n| Message::Report(names.iter().position(|x| *x == n).unwrap_or(0))), 1)),
         (1, card_blocks::field(theme, "Month", input(theme, "YYYY-MM (blank for all)", &state.month, Message::Month), 1)),
-        (1, card_blocks::field(theme, "From (optional)", input(theme, "YYYY-MM-DD", &state.rep_from, Message::RepFrom), 1)),
-        (1, card_blocks::field(theme, "To (optional)", input(theme, "YYYY-MM-DD", &state.rep_to, Message::RepTo), 1)),
+        (1, card_blocks::field(theme, "From (optional)", date_input(theme, state, DATE_REPORT_FROM, &state.rep_from), 1)),
+        (1, card_blocks::field(theme, "To (optional)", date_input(theme, state, DATE_REPORT_TO, &state.rep_to), 1)),
         (
             1,
             card_blocks::field(
@@ -416,6 +518,17 @@ pub fn reports(state: &State, theme: Theme) -> Element<'_, Message> {
 
 // ------------------------------------------------------- notifications --
 
+/// The message box: a three-line editor (the artifact's textarea).
+fn message_box<'a>(theme: Theme, editor: &'a record_drawer::Editor) -> Element<'a, Message> {
+    iced::widget::text_editor(editor.content())
+        .on_action(Message::NfMessage)
+        .style(inputs::text_edit(theme))
+        .size(typography::form_input())
+        .padding([spacing::SPACE_10, spacing::SPACE_12])
+        .height(Length::Fixed(spacing::grown(spacing::TEXT_AREA_HEIGHT)))
+        .into()
+}
+
 pub const NOTICE_TYPES: [&str; 4] = ["Info", "Reminder", "Warning", "Holiday"];
 pub const NOTICE_PRIORITIES: [&str; 3] = ["Low", "Normal", "High"];
 
@@ -426,8 +539,8 @@ pub fn notifications(state: &State, theme: Theme) -> Element<'_, Message> {
         (1, card_blocks::field(theme, "Title *", input(theme, "", &n.title, Message::NfTitle), 1)),
         (1, card_blocks::field(theme, "Type", select(theme, strs(&NOTICE_TYPES), n.kind.clone(), Message::NfKind), 1)),
         (1, card_blocks::field(theme, "Priority", select(theme, strs(&NOTICE_PRIORITIES), n.prio.clone(), Message::NfPrio), 1)),
-        (1, card_blocks::field(theme, "Send date (optional)", input(theme, "YYYY-MM-DD", &n.date, Message::NfDate), 1)),
-        (2, card_blocks::field(theme, "Message *", input(theme, "", &n.msg, Message::NfMessage), 1)),
+        (1, card_blocks::field(theme, "Send date (optional)", date_input(theme, state, DATE_NOTICE, &n.date), 1)),
+        (2, card_blocks::field(theme, "Message *", message_box(theme, &n.msg), 1)),
         (1, card_blocks::check_field(theme, "In-app".into(), n.app, Message::NfChannel(0))),
         (1, card_blocks::check_field(theme, "Email".into(), n.email, Message::NfChannel(1))),
         (1, card_blocks::check_field(theme, "SMS".into(), n.sms, Message::NfChannel(2))),

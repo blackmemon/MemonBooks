@@ -247,6 +247,10 @@ Treat keyboard accessibility as **Planned**.
 | Dark theme still contains `PLACEHOLDER` tokens | See [section 6](#6-palette-vs-code). |
 | Live OS theme switching is not supported | Theme is detected at launch only (`dark-light` offers a one-shot `detect()`); use the manual toggle. |
 
+### Intentional differences from the artifact
+
+- **Fixed assets (Business Setup):** once a fixed asset's purchase is posted, its cost and purchase date are locked. The artifact lets them be edited at any time because it posts nothing; the app posts a journal entry for the purchase, and editing the cost or date afterwards would leave that entry wrong. A wrong asset is corrected by disposing of it and adding it again.
+
 ## 12. Open questions
 
 1. The artifact's top bar (global search, notifications bell, user menu) has no matching feature in the app; build it or leave the page headers as the only top row?

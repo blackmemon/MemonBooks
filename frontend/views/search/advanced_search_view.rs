@@ -15,7 +15,7 @@ use crate::backend::transactions::transaction::Transaction;
 use crate::frontend::components::badges::BadgeTone;
 use crate::frontend::components::card_blocks::{self, Cell, Col, Table};
 use crate::frontend::components::colors::Theme;
-use crate::frontend::components::{button as button_style, dropdown, fonts, icons, inputs, labels, list_page, spacing, typography};
+use crate::frontend::components::{button as button_style, calendar, datepicker, dropdown, fonts, icons, inputs, labels, list_page, spacing, typography};
 use crate::frontend::views::Ctx;
 
 const STATUSES: [&str; 2] = ["Posted", "Draft"];
@@ -55,6 +55,7 @@ pub struct State {
     pub recent: Vec<(String, Conditions)>,
     pub saved: Vec<(String, String, Conditions)>,
     pub query_name: String,
+    pub picker: datepicker::State,
     pub error: Option<String>,
     pub message: Option<String>,
 }
@@ -64,6 +65,9 @@ pub enum Message {
     Words(String),
     From(String),
     To(String),
+    Picker(usize),
+    PickerShift(i32),
+    Pick(usize, Option<chrono::NaiveDate>),
     Min(String),
     Max(String),
     AddAccount(String),
@@ -199,6 +203,20 @@ pub fn update(state: &mut State, message: Message, _ctx: &Ctx) {
         Message::Words(v) => state.conditions.words = v,
         Message::From(v) => state.conditions.from = v,
         Message::To(v) => state.conditions.to = v,
+        Message::Picker(which) => {
+            let current = if which == 0 { state.conditions.from.clone() } else { state.conditions.to.clone() };
+            state.picker.toggle(which, &current);
+        }
+        Message::PickerShift(delta) => state.picker.shift(delta),
+        Message::Pick(which, date) => {
+            let text = datepicker::text_of(date);
+            state.picker.close();
+            if which == 0 {
+                state.conditions.from = text;
+            } else {
+                state.conditions.to = text;
+            }
+        }
         Message::Min(v) => state.conditions.min = v,
         Message::Max(v) => state.conditions.max = v,
         Message::AddAccount(label) => {
@@ -278,6 +296,17 @@ fn input<'a>(theme: Theme, label: &str, value: &str, placeholder: &'static str, 
     )
 }
 
+/// A date field of the Include card: the date input, with its calendar
+/// panel below while it is the open one.
+fn date_field<'a>(state: &State, theme: Theme, label: &'static str, which: usize, value: &str) -> Element<'a, Message> {
+    let open = state.picker.open == Some(which);
+    let mut body = column![datepicker::field(theme, value, open, Message::Picker(which))].spacing(spacing::SPACE_6);
+    if open {
+        body = body.push(datepicker::panel(theme, state.picker, calendar::parse(value), Message::PickerShift, move |d| Message::Pick(which, d)));
+    }
+    card_blocks::field(theme, label, body.into(), 1)
+}
+
 fn account_picker<'a>(state: &State, theme: Theme, label: &str, hint: &str, on: fn(String) -> Message) -> Element<'a, Message> {
     let mut options = vec![NO_ACCOUNT.to_string()];
     options.extend(state.accounts.iter().map(|(_, l)| l.clone()));
@@ -337,8 +366,8 @@ pub fn view(state: &State, theme: Theme) -> Element<'_, Message> {
     let check = |label: String, on: bool, m: Message| (1u16, card_blocks::check_field(theme, label, on, m));
     let mut include = vec![
         (2, input(theme, "Search entry number or narration", &c.words, "", 1, Message::Words)),
-        (1, input(theme, "Date from", &c.from, "YYYY-MM-DD", 1, Message::From)),
-        (1, input(theme, "Date to", &c.to, "YYYY-MM-DD", 1, Message::To)),
+        (1, date_field(state, theme, "Date from", 0, &c.from)),
+        (1, date_field(state, theme, "Date to", 1, &c.to)),
         (1, input(theme, "Amount from", &c.min, "", 1, Message::Min)),
         (1, input(theme, "Amount to", &c.max, "", 1, Message::Max)),
         (1, account_picker(state, theme, "Add account", &format!("Accounts: {}", state.account_names(&c.accounts)), Message::AddAccount)),
@@ -518,6 +547,21 @@ mod tests {
         for theme in [Theme::Light, Theme::Dark] {
             let _: Element<'_, Message> = view(&state, theme);
         }
+    }
+
+    #[test]
+    fn the_date_pickers_set_the_dates_and_build_open() {
+        let ctx = ctx();
+        let mut state = load(&ctx);
+        update(&mut state, Message::Picker(0), &ctx);
+        assert_eq!(state.picker.open, Some(0));
+        for theme in [Theme::Light, Theme::Dark] {
+            let _ = view(&state, theme);
+        }
+        update(&mut state, Message::Pick(0, chrono::NaiveDate::from_ymd_opt(2026, 3, 1)), &ctx);
+        update(&mut state, Message::Pick(1, chrono::NaiveDate::from_ymd_opt(2026, 3, 31)), &ctx);
+        assert_eq!((state.conditions.from.as_str(), state.conditions.to.as_str()), ("2026-03-01", "2026-03-31"));
+        assert_eq!(state.picker.open, None);
     }
 
     #[test]

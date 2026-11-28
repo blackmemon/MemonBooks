@@ -70,6 +70,7 @@ const STYLE_MODULES: &[&str] = &[
     "statusbar.rs",
     "table.rs",
     "tabs.rs",
+    "template_paper.rs",
     "textbox.rs",
     "theme.rs",
     "tooltip.rs",

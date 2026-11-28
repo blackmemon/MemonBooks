@@ -23,6 +23,7 @@ use crate::frontend::components::colors::Theme;
 use crate::frontend::components::record_drawer::{self, Action, Editor, Field, FieldKind, Kind as ButtonKind, Tile};
 use crate::frontend::components::record_preview::{self, InfoCard, TaskCard, Tone};
 use crate::frontend::components::toolbar::StatusFilter;
+use crate::frontend::components::card_blocks::{self, Cell, Col};
 use crate::frontend::components::{
     borders, button as button_style, confirmation, dropdown, fonts, icons, labels, list_page, panels, spacing, states, table, tabs,
     typography,
@@ -156,6 +157,8 @@ pub enum Message {
     /// "Products" in the summary: that warehouse's stock.
     ViewProducts(i64),
     CheckItem(String),
+    /// Transfer this product (id) out of the current warehouse.
+    TransferProduct(i64),
     Stock(warehouse_stock_view::Message),
     /// "New Transfer": the transfer segment.
     OpenTransfer,
@@ -433,6 +436,16 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx) {
             state.segment = 0;
         }
         Message::CheckItem(item) => state.check_item = Some(item),
+        Message::TransferProduct(product_id) => {
+            // The Products table's Transfer button: the Transfer Stock form
+            // with this warehouse and product chosen.
+            let pick = |choices: &[String], id: i64| choices.iter().find(|c| c.split(" · ").next().and_then(|n| n.parse::<i64>().ok()) == Some(id)).cloned();
+            state.stock.product = pick(&state.stock.product_choices, product_id);
+            if let Some(from) = state.current {
+                state.stock.from = pick(&state.stock.warehouse_choices, from);
+            }
+            state.segment = 1;
+        }
         Message::Stock(inner) => {
             warehouse_stock_view::update(&mut state.stock, inner, ctx);
             refresh(state, ctx);
@@ -1074,38 +1087,39 @@ fn stock_tab(state: &State, theme: Theme) -> Element<'_, Message> {
             let Some(r) = state.current() else {
                 return column![segments, labels::muted(theme, "No warehouses yet.", typography::label())].spacing(spacing::SPACE_16).into();
             };
-            let rows: Vec<Vec<String>> = r
+            let rows: Vec<Vec<Cell<Message>>> = r
                 .info
                 .lines
                 .iter()
-                .map(|(p, status, _)| {
-                    let rate = p.cost;
+                .map(|(p, _, _)| {
+                    let low = p.quantity <= p.reorder;
                     vec![
-                        p.code.clone(),
-                        p.name.clone(),
-                        p.quantity.normalize().to_string(),
-                        money(&rate.to_string()),
-                        money(&(p.quantity * rate).to_string()),
-                        if p.quantity <= p.reorder { "Low" } else { "In stock" }.to_string(),
-                        String::new(),
+                        Cell::Text(p.code.clone()),
+                        Cell::Text(p.name.clone()),
+                        Cell::Text(card_blocks::amount(&p.quantity.to_string())),
+                        Cell::Text(money(&p.cost.to_string())),
+                        Cell::Text(money(&(p.quantity * p.cost).to_string())),
+                        Cell::Tag(if low { "Low" } else { "In stock" }.to_string(), if low { BadgeTone::Warning } else { BadgeTone::Positive }),
+                        Cell::Button("Transfer".to_string(), Message::TransferProduct(p.product_id)),
                     ]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, v)| if i == 5 && *status == Status::Error { "Low".to_string() } else { v })
-                    .collect()
                 })
                 .collect();
+            let columns = [("Code", 2, false), ("Product", 4, false), ("Qty", 1, true), ("Rate", 2, true), ("Value", 2, true), ("Status", 2, false), ("", 2, true)]
+                .map(|(l, w, right)| Col::new(l, w, right))
+                .into();
             column![
                 card(theme, "Warehouse", "", column![labels::field_label(theme, "Warehouse"), picker(state, theme)].spacing(spacing::SPACE_8).into()),
-                card(
+                card_blocks::table(
                     theme,
-                    format!("{} – products", r.warehouse.name),
-                    "",
-                    if rows.is_empty() {
-                        labels::muted(theme, "This warehouse holds no stock.", typography::label()).into()
-                    } else {
-                        table::grid(theme, &["Code", "Product", "Qty", "Rate", "Value", "Status", ""], &[2, 4, 1, 2, 2, 2, 1], &[2, 3, 4], rows, None)
-                    }
+                    card_blocks::Table {
+                        title: format!("{} {} products", r.warehouse.name, icons::EN_DASH),
+                        sub: String::new(),
+                        buttons: Vec::new(),
+                        cols: columns,
+                        rows,
+                        foot: Vec::new(),
+                        empty: "No products are held in this warehouse.".to_string(),
+                    },
                 ),
             ]
             .spacing(spacing::SPACE_16)
@@ -1137,42 +1151,62 @@ fn stock_tab(state: &State, theme: Theme) -> Element<'_, Message> {
             let infos: Vec<&WarehouseRacks> = state.active().collect();
             let qty: Decimal = infos.iter().map(|w| w.info.quantity).sum();
             let value: Decimal = infos.iter().map(|w| w.info.value).sum();
-            let rows: Vec<Vec<String>> = infos
+            let text_row = |cells: Vec<String>| -> Vec<Cell<Message>> { cells.into_iter().map(Cell::Text).collect() };
+            let rows: Vec<Vec<Cell<Message>>> = infos
                 .iter()
-                .map(|w| vec![w.warehouse.name.clone(), w.info.products.to_string(), w.info.quantity.normalize().to_string(), money(&w.info.value.to_string()), w.info.low.to_string()])
+                .map(|w| {
+                    text_row(vec![
+                        w.warehouse.name.clone(),
+                        w.info.products.to_string(),
+                        card_blocks::amount(&w.info.quantity.to_string()),
+                        money(&w.info.value.to_string()),
+                        w.info.low.to_string(),
+                    ])
+                })
                 .collect();
             let totals = vec![
                 "Total".to_string(),
                 infos.iter().map(|w| w.info.products).sum::<usize>().to_string(),
-                qty.normalize().to_string(),
+                card_blocks::amount(&qty.to_string()),
                 money(&value.to_string()),
                 infos.iter().map(|w| w.info.low).sum::<usize>().to_string(),
             ];
-            let by_warehouse = card(theme, "Stock by warehouse", "", table::grid(theme, &["Warehouse", "Products", "Quantity", "Value", "Low stock"], &[4, 1, 1, 2, 1], &[1, 2, 3, 4], rows, Some(totals)));
-            let mut headers: Vec<&str> = vec!["Product"];
-            headers.extend(state.stock.warehouses.iter().map(String::as_str));
-            headers.push("Total");
-            let widths: Vec<u16> = headers.iter().enumerate().map(|(i, _)| if i == 0 { 3 } else { 1 }).collect();
-            let right: Vec<usize> = (1..headers.len()).collect();
-            let product_rows: Vec<Vec<String>> = state
+            let by_warehouse = card_blocks::table(
+                theme,
+                card_blocks::Table {
+                    title: "Stock by warehouse".to_string(),
+                    sub: String::new(),
+                    buttons: Vec::new(),
+                    cols: [("Warehouse", 4, false), ("Products", 1, true), ("Quantity", 1, true), ("Value", 2, true), ("Low stock", 1, true)].map(|(l, w, r)| Col::new(l, w, r)).into(),
+                    rows,
+                    foot: vec![totals],
+                    empty: String::new(),
+                },
+            );
+            let mut cols = vec![Col::new("Product", 3, false)];
+            cols.extend(state.stock.warehouses.iter().map(|n| Col::new(n, 1, true)));
+            cols.push(Col::new("Total", 1, true));
+            let product_rows: Vec<Vec<Cell<Message>>> = state
                 .stock
                 .rows
                 .iter()
                 .map(|r| {
-                    let mut cells = vec![r.name.clone()];
-                    cells.extend(r.quantities.iter().map(|q| q.normalize().to_string()));
-                    cells.push(r.total().normalize().to_string());
+                    let mut cells = vec![Cell::Text(r.name.clone())];
+                    cells.extend(r.quantities.iter().map(|q| Cell::Text(card_blocks::amount(&q.to_string()))));
+                    cells.push(Cell::Text(card_blocks::amount(&r.total().to_string())));
                     cells
                 })
                 .collect();
-            let by_product = card(
+            let by_product = card_blocks::table(
                 theme,
-                "Product by warehouse",
-                "",
-                if product_rows.is_empty() {
-                    labels::muted(theme, "No items or warehouses yet.", typography::label()).into()
-                } else {
-                    table::grid(theme, &headers, &widths, &right, product_rows, None)
+                card_blocks::Table {
+                    title: "Product by warehouse".to_string(),
+                    sub: String::new(),
+                    buttons: Vec::new(),
+                    cols,
+                    rows: product_rows,
+                    foot: Vec::new(),
+                    empty: "No items or warehouses yet.".to_string(),
                 },
             );
             column![by_warehouse, by_product].spacing(spacing::SPACE_16).into()
@@ -1592,5 +1626,24 @@ mod tests {
             }
             update(&mut state, Message::ClosePreview, &ctx);
         }
+    }
+
+    #[test]
+    fn the_products_transfer_button_opens_the_transfer_form_with_the_product_and_warehouse() {
+        let ctx = ctx();
+        let mut state = load(&ctx);
+        add(&mut state, &ctx, "Main", "Karachi");
+        let id = state.first_id().unwrap();
+        stock(&ctx, id, "ITM-001", dec!(500), dec!(10));
+        update(&mut state, Message::Tab(3), &ctx);
+        update(&mut state, Message::ViewProducts(id), &ctx);
+        let held = state.current().unwrap().info.lines[0].0.product_id;
+        for theme in [Theme::Light, Theme::Dark] {
+            let _: Element<'_, Message> = view(&state, theme);
+        }
+        update(&mut state, Message::TransferProduct(held), &ctx);
+        assert_eq!(state.segment, 1);
+        assert!(state.stock.product.as_deref().is_some_and(|p| p.starts_with(&format!("{held} · "))));
+        assert!(state.stock.from.as_deref().is_some_and(|p| p.starts_with(&format!("{id} · "))));
     }
 }

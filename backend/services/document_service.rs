@@ -134,15 +134,27 @@ impl DocumentService {
         } else {
             None
         };
+        let before = d.id.and_then(|id| self.repo.get(d.company_id, id).ok());
         let saved = self.repo.save(&d, posting.as_ref())?;
-        crate::backend::audit::audit_logs::record_change(
-            &self.db,
-            None,
-            "document_saved",
-            saved.kind.label(),
-            &saved.number,
-            &saved.status,
-        );
+        match before {
+            Some(before) => {
+                let mut changes: Vec<(String, String, String)> = vec![("Status".into(), before.status.clone(), saved.status.clone())];
+                let keys: std::collections::BTreeSet<&String> = before.fields.keys().chain(saved.fields.keys()).collect();
+                for key in keys {
+                    let old = before.fields.get(key).cloned().unwrap_or_default();
+                    let new = saved.fields.get(key).cloned().unwrap_or_default();
+                    changes.push((key.clone(), old, new));
+                }
+                if before.lines != saved.lines {
+                    let count = |d: &Document| format!("{} line(s)", d.lines.len());
+                    let edited = if before.lines.len() == saved.lines.len() { format!("{}, edited", count(&saved)) } else { count(&saved) };
+                    changes.push(("Lines".into(), count(&before), edited));
+                }
+                let refs: Vec<(&str, &str, &str)> = changes.iter().map(|(f, o, n)| (f.as_str(), o.as_str(), n.as_str())).collect();
+                crate::backend::audit::audit_logs::record_field_changes(&self.db, None, "document_updated", saved.kind.label(), &saved.number, &refs);
+            }
+            None => crate::backend::audit::audit_logs::record_change(&self.db, None, "document_created", saved.kind.label(), &saved.number, &saved.status),
+        }
         Ok(saved)
     }
     /// Whether a record can be unposted: it posted to the ledger and has not
@@ -483,7 +495,7 @@ impl DocumentService {
                 } else {
                     "Cash Account"
                 }))?;
-                let contra = if d.get("Receipt Type") == "Petty" {
+                let contra = if d.is_account_type() {
                     linked_id(d.get("Contra Account"))?
                 } else if receipt {
                     account(&["Accounts Receivable (Debtors)", "Accounts Receivable"])?

@@ -2,7 +2,7 @@
 //! 40 px cell per day tinted by the day's mark, a header of day numbers over
 //! weekday letters, the totals tiles (`.atile`) and the legend (`.attleg`).
 
-use iced::widget::{button, column, container, row, text, Space};
+use iced::widget::{button, column, container, row, scrollable, text, Space};
 use iced::{Alignment, Background, Element, Length, Theme as IcedTheme};
 
 use crate::frontend::components::colors::Theme;
@@ -233,3 +233,216 @@ pub fn soft_pill<'a, M: 'a>(theme: Theme, label: String, tone: crate::frontend::
         })
         .into()
 }
+// ------------------------------------------------------------- editor --
+
+/// `.edbox` is at most 860 px wide.
+const EDITOR_WIDTH: f32 = 860.0;
+/// `.edtrack` height.
+const TRACK_HEIGHT: f32 = 14.0;
+/// `.edrow`: the clock-in and clock-out columns.
+const CLOCK_WIDTH: f32 = 80.0;
+/// Resolution of the timeline (08:00 to 20:00 over this many parts).
+const TRACK_PARTS: f32 = 1000.0;
+/// The timeline's ticks.
+const TICKS: [&str; 5] = ["08:00", "11:00", "14:00", "17:00", "20:00"];
+
+/// One day of the employee editor (`.edday`).
+pub struct DayCard<M> {
+    /// "2026-11-26 · Thu".
+    pub title: String,
+    pub badge: String,
+    pub tone: Tone,
+    pub note: String,
+    pub clock_in: String,
+    pub clock_out: String,
+    pub duration: String,
+    /// The worked span of the 08:00 to 20:00 track, as fractions 0..=1.
+    pub span: Option<(f32, f32)>,
+    pub on_edit: Option<M>,
+}
+
+/// The employee editor dialog (`.edbox`): previous/next employee, the
+/// profile line, status counts, the month and status filter, day cards.
+pub struct EditorBox<'a, M> {
+    pub theme: Theme,
+    pub name: String,
+    pub role: String,
+    pub code: String,
+    pub phone: String,
+    pub tone: usize,
+    pub position: String,
+    pub on_prev: Option<M>,
+    pub on_next: Option<M>,
+    pub on_close: M,
+    pub on_add: M,
+    pub stats: Vec<(String, usize)>,
+    pub month: String,
+    pub on_month_prev: M,
+    pub on_month_next: M,
+    pub status_filter: Element<'a, M>,
+    pub days: Vec<DayCard<M>>,
+}
+
+fn pill<'a, M: 'a>(theme: Theme, label: String, tone: Tone) -> Element<'a, M> {
+    container(text(label).size(typography::caption()).color(theme.text_primary()))
+        .padding([spacing::SPACE_2, spacing::SPACE_10])
+        .style(move |_: &IcedTheme| container::Style {
+            background: Some(Background::Color(fill(theme, tone))),
+            border: borders::card(theme, states::RADIUS_PILL),
+            ..Default::default()
+        })
+        .into()
+}
+
+fn nav_button<'a, M: Clone + 'a>(theme: Theme, glyph: &'static str, on_press: Option<M>) -> Element<'a, M> {
+    let b = button(crate::frontend::components::icons::icon(glyph).size(typography::icon()).center())
+        .width(Length::Fixed(spacing::CONTROL_HEIGHT_SM))
+        .height(Length::Fixed(spacing::CONTROL_HEIGHT_SM))
+        .padding(0)
+        .style(crate::frontend::components::button::outlined(theme, false));
+    match on_press {
+        Some(m) => b.on_press(m).into(),
+        None => b.into(),
+    }
+}
+
+/// The 08:00 to 20:00 track with the worked span painted.
+fn track<'a, M: 'a>(theme: Theme, span: Option<(f32, f32)>, tone: Tone) -> Element<'a, M> {
+    let paint = match tone {
+        Tone::Late => Tone::Late,
+        Tone::Half => Tone::Half,
+        _ => Tone::Present,
+    };
+    let part = |value: f32| (value.clamp(0.0, 1.0) * TRACK_PARTS) as u16;
+    let mut line = row![];
+    if let Some((a, b)) = span {
+        let (before, width) = (part(a), part(b - a).max(1));
+        let after = (TRACK_PARTS as u16).saturating_sub(before + width);
+        if before > 0 {
+            line = line.push(Space::new(Length::FillPortion(before), Length::Fill));
+        }
+        line = line.push(container(Space::new(Length::Fill, Length::Fill)).width(Length::FillPortion(width)).height(Length::Fill).style(move |_: &IcedTheme| container::Style {
+            background: Some(Background::Color(fill(theme, paint))),
+            border: borders::card(theme, states::RADIUS_SM),
+            ..Default::default()
+        }));
+        if after > 0 {
+            line = line.push(Space::new(Length::FillPortion(after), Length::Fill));
+        }
+    }
+    column![
+        row(TICKS.iter().enumerate().flat_map(|(i, t)| {
+            let label: Element<'a, M> = text(*t).size(typography::micro()).color(theme.neutral_front()).into();
+            if i == 0 { vec![label] } else { vec![Space::with_width(Length::Fill).into(), label] }
+        }))
+        .width(Length::Fill),
+        container(line).width(Length::Fill).height(Length::Fixed(TRACK_HEIGHT)).style(move |_: &IcedTheme| container::Style {
+            background: Some(Background::Color(theme.neutral_bg())),
+            border: borders::card(theme, states::RADIUS_SM),
+            ..Default::default()
+        }),
+    ]
+    .spacing(spacing::SPACE_4)
+    .width(Length::Fill)
+    .into()
+}
+
+fn day_card<'a, M: Clone + 'a>(theme: Theme, d: DayCard<M>) -> Element<'a, M> {
+    let mut head = row![text(d.title).size(typography::label()).font(fonts::BOLD).color(theme.text_primary()), Space::with_width(Length::Fill), pill(theme, d.badge, d.tone)]
+        .spacing(spacing::SPACE_8)
+        .align_y(Alignment::Center);
+    if let Some(on_edit) = d.on_edit {
+        head = head.push(crate::frontend::components::list_page::tool_button(theme, "Edit", on_edit));
+    }
+    let clock = |label: &str, value: String| {
+        column![labels::muted(theme, label.to_string(), typography::caption()), text(value).size(typography::label()).font(fonts::BOLD).color(theme.text_primary())]
+            .width(Length::Fixed(CLOCK_WIDTH))
+    };
+    let mut body = column![head].spacing(spacing::SPACE_8);
+    if !d.note.is_empty() {
+        body = body.push(text(d.note).size(typography::caption()).color(theme.text_primary()));
+    }
+    body = body.push(
+        row![clock("Clock-in", d.clock_in), track(theme, d.span, d.tone), clock("Clock-out", d.clock_out), clock("Duration", d.duration)]
+            .spacing(spacing::SPACE_12)
+            .align_y(Alignment::Center),
+    );
+    container(body)
+        .padding(spacing::SPACE_12)
+        .width(Length::Fill)
+        .style(move |_: &IcedTheme| container::Style { border: borders::card(theme, states::RADIUS_LG), ..Default::default() })
+        .into()
+}
+
+/// The editor on its dimmed scrim, at the top like `.edov`.
+pub fn editor<'a, M: Clone + 'a>(c: EditorBox<'a, M>) -> Element<'a, M> {
+    let theme = c.theme;
+    let top = row![
+        nav_button(theme, crate::frontend::components::icons::CHEVRON_LEFT, c.on_prev),
+        nav_button(theme, crate::frontend::components::icons::CHEVRON_RIGHT, c.on_next),
+        labels::muted(theme, c.position, typography::caption()),
+        Space::with_width(Length::Fill),
+        crate::frontend::components::list_page::tool_button(theme, "Close", c.on_close.clone()),
+    ]
+    .spacing(spacing::SPACE_10)
+    .align_y(Alignment::Center);
+    let meta = |label: &str, value: String| column![labels::muted(theme, label.to_string(), typography::caption()), text(value).size(typography::caption()).color(theme.text_primary())];
+    let profile = row![
+        employee_card::avatar(theme, c.tone, crate::frontend::components::badges::initials(&c.name), spacing::AVATAR_SIZE, typography::caption()),
+        column![
+            text(c.name).size(typography::emphasis()).font(fonts::BOLD).color(theme.text_primary()),
+            row![meta("Role", c.role), meta("Employee ID", c.code), meta("Phone", c.phone)].spacing(spacing::SPACE_16),
+        ]
+        .spacing(spacing::SPACE_4),
+        Space::with_width(Length::Fill),
+        crate::frontend::components::list_page::tool_button(theme, "Add Attendance", c.on_add),
+    ]
+    .spacing(spacing::SPACE_10)
+    .align_y(Alignment::Center);
+    let stats = row(c.stats.into_iter().map(|(k, v)| {
+        container(column![labels::muted(theme, k, typography::caption()), text(v.to_string()).size(typography::emphasis()).font(fonts::BOLD).color(theme.text_primary())])
+            .padding([spacing::SPACE_8, spacing::SPACE_12])
+            .width(Length::Fill)
+            .style(move |_: &IcedTheme| container::Style {
+                background: Some(Background::Color(theme.neutral_bg())),
+                border: borders::card(theme, states::RADIUS_LG),
+                ..Default::default()
+            })
+            .into()
+    }))
+    .spacing(spacing::SPACE_10);
+    let month = row![
+        nav_button(theme, crate::frontend::components::icons::CHEVRON_LEFT, Some(c.on_month_prev)),
+        text(c.month).size(typography::label()).font(fonts::BOLD).color(theme.text_primary()),
+        nav_button(theme, crate::frontend::components::icons::CHEVRON_RIGHT, Some(c.on_month_next)),
+        Space::with_width(Length::Fill),
+        container(c.status_filter).width(Length::Fixed(spacing::SEARCH_WIDTH * 0.6)),
+    ]
+    .spacing(spacing::SPACE_10)
+    .align_y(Alignment::Center);
+    let mut days = column![].spacing(spacing::SPACE_10);
+    if c.days.is_empty() {
+        days = days.push(labels::muted(theme, "No records for this month and status.", typography::label()));
+    }
+    for d in c.days {
+        days = days.push(day_card(theme, d));
+    }
+    let card = container(scrollable(column![top, profile, stats, month, days].spacing(spacing::SPACE_14).padding(spacing::SPACE_20)))
+        .width(Length::Fixed(EDITOR_WIDTH))
+        .style(move |_: &IcedTheme| container::Style {
+            background: Some(Background::Color(theme.surface())),
+            border: borders::card(theme, states::RADIUS_XL_CARD),
+            shadow: crate::frontend::components::shadows::dialog(theme),
+            ..Default::default()
+        });
+    crate::frontend::components::topbar::scrim(
+        theme,
+        card.into(),
+        c.on_close,
+        iced::alignment::Horizontal::Center,
+        iced::alignment::Vertical::Top,
+        iced::Padding::from(spacing::SPACE_24),
+        true,
+    )
+}
+

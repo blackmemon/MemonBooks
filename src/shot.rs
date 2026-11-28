@@ -305,7 +305,9 @@ fn script(app: &mut MemonBooks, s: &str) {
             ),
         )),
         "tplsub" => app.update(Message::SystemSettings(
-            memonbooks::frontend::views::settings::system_settings_view::Message::TemplateSub(n(1)),
+            memonbooks::frontend::views::settings::system_settings_view::Message::Templates(
+                memonbooks::frontend::views::settings::templates_view::Message::Sub(n(1)),
+            ),
         )),
         "disc" => app.update(Message::SystemSettings(
             memonbooks::frontend::views::settings::system_settings_view::Message::AddDisclosure,

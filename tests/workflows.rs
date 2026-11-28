@@ -109,13 +109,15 @@ fn decimal_totals_discount_tax_and_payment_are_exact() {
     d.lines = vec![line(&[
         ("Qty", "3"),
         ("Unit Price", "0.10"),
-        ("Discount", "0.01"),
+        ("Discount", "10"),
         ("Tax %", "10"),
     ])];
     d.set("Amount Paid", "0.10");
     d.recalculate().unwrap();
-    assert_eq!(num(&d.fields, "Total Amount").unwrap(), dec!(0.32));
-    assert_eq!(num(&d.fields, "Balance Due").unwrap(), dec!(0.22));
+    // 3 x 0.10 = 0.30, less 10 % = 0.27, plus 10 % tax = 0.297 -> 0.30
+    assert_eq!(num(&d.fields, "Total Amount").unwrap(), dec!(0.30));
+    assert_eq!(num(&d.fields, "Total Discount").unwrap(), dec!(0.03));
+    assert_eq!(num(&d.fields, "Balance Due").unwrap(), dec!(0.20));
     d.set("Amount Paid", "1");
     assert!(d.recalculate().is_err());
 }

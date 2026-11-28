@@ -1,6 +1,6 @@
 //! The five ledger reports: Cash Flow Statement, Customer Ledger, Vendor
-//! Ledger, Bank Book and Account Statement. One page with the pickers each
-//! needs (an account or a party, and a date range), over the shared table.
+//! Ledger, Bank Book and Account Statement. One page with the picker each
+//! needs (an account or a party; Cash Flow has none), over the shared table.
 
 use iced::widget::{column, row, text};
 use iced::{Alignment, Element};
@@ -13,7 +13,7 @@ use crate::backend::services::document_service::DocumentService;
 use crate::backend::transactions::documents::Kind;
 use crate::frontend::components::colors::Theme;
 use crate::frontend::components::card_blocks;
-use crate::frontend::components::{calendar, datepicker, dropdown, spacing};
+use crate::frontend::components::{dropdown, spacing};
 use crate::frontend::views::reports::report_page::{self, Export};
 use crate::frontend::views::workflows::workflow_view::load_links;
 use crate::frontend::views::Ctx;
@@ -53,7 +53,6 @@ impl Default for State {
             choice: None,
             from: String::new(),
             to: String::new(),
-            picker: datepicker::State::default(),
             table: None,
             error: None,
         }
@@ -71,9 +70,11 @@ pub struct State {
     pub party_openings: std::collections::HashMap<String, rust_decimal::Decimal>,
     pub vendors: Vec<String>,
     pub choice: Option<String>,
+    /// The period the report covers, blank for all dates. The artifact's
+    /// ledger reports have no period fields, so the page never sets these;
+    /// they stay as the filter the report builders honour.
     pub from: String,
     pub to: String,
-    pub picker: datepicker::State,
     pub table: Option<ReportTable>,
     pub error: Option<String>,
 }
@@ -83,11 +84,6 @@ pub enum Message {
     Choice(String),
     From(String),
     To(String),
-    /// Opens (or closes) the From (0) or To (1) calendar.
-    Picker(usize),
-    PickerShift(i32),
-    /// A day chosen (or cleared) in the calendar of field 0 or 1.
-    Pick(usize, Option<chrono::NaiveDate>),
     /// Export CSV / Download PDF (the shell writes the file).
     Export(Export),
 }
@@ -130,7 +126,6 @@ pub fn load(ctx: &Ctx, which: Which) -> State {
         choice: None,
         from: String::new(),
         to: String::new(),
-        picker: datepicker::State::default(),
         table: None,
         error: None,
     };
@@ -227,24 +222,6 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx) {
         Message::Choice(choice) => state.choice = Some(choice),
         Message::From(from) => state.from = from,
         Message::To(to) => state.to = to,
-        Message::Picker(which) => {
-            let current = if which == 0 { state.from.clone() } else { state.to.clone() };
-            state.picker.toggle(which, &current);
-            return;
-        }
-        Message::PickerShift(delta) => {
-            state.picker.shift(delta);
-            return;
-        }
-        Message::Pick(which, date) => {
-            state.picker.close();
-            let text = datepicker::text_of(date);
-            if which == 0 {
-                state.from = text;
-            } else {
-                state.to = text;
-            }
-        }
         Message::Export(_) => return,
     }
     rebuild(state, ctx);
@@ -257,16 +234,10 @@ pub fn view(state: &State, theme: Theme) -> Element<'_, Message> {
     if has_choice {
         fields = fields.push(card_blocks::field(theme, kind(state), dropdown::form_select(theme, options, state.choice.clone(), Message::Choice).into(), 2));
     }
-    for (which, label, value) in [(0usize, "From", &state.from), (1, "To", &state.to)] {
-        let open = state.picker.open == Some(which);
-        let mut body = column![datepicker::field(theme, value, open, Message::Picker(which))].spacing(spacing::SPACE_6);
-        if open {
-            body = body.push(datepicker::panel(theme, state.picker, calendar::parse(value), Message::PickerShift, move |d| Message::Pick(which, d)));
-        }
-        fields = fields.push(card_blocks::field(theme, label, body.into(), 1));
+    let mut content = column![].spacing(spacing::SPACE_16);
+    if has_choice {
+        content = content.push(card_blocks::card(theme, &format!("Choose {}", kind(state).to_lowercase()), "", fields.into()));
     }
-    let title = if !has_choice { "Period".to_string() } else { format!("Choose {}", kind(state).to_lowercase()) };
-    let mut content = column![card_blocks::card(theme, &title, "", fields.into())].spacing(spacing::SPACE_16);
     if let Some(error) = &state.error {
         content = content.push(text(error.clone()).color(theme.negative_front()));
     }

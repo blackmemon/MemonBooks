@@ -697,19 +697,12 @@ fn seed_company_tree_and_security(
     }
     println!("Companies: 3 sub-companies (one nested two levels down)");
 
-    // Document templates for the Print & PDF designer.
+    // Document templates for the print designer: the artifact's standard set.
     {
-        use memonbooks::backend::master_lists::{ListKind, MasterListRepository, MasterRecord};
-        let repo = MasterListRepository::new(db.clone());
-        for (name, values) in [
-            ("Standard invoice", ["Invoice", "Acme Wholesale Co, Karachi", "Thank you for your business", "Yes", "Yes", "Draft", "A4", "Portrait"]),
-            ("Quotation", ["Quotation", "Acme Wholesale Co, Karachi", "Valid for 14 days", "Yes", "No", "None", "A4", "Portrait"]),
-            ("Thermal receipt", ["Receipt", "Acme Wholesale Co", "Come again", "No", "Yes", "None", "Thermal 80mm", "Portrait"]),
-        ] {
-            let mut record = MasterRecord::new(company_id, ListKind::PrintTemplates);
-            record.name = name.to_string();
-            record.values = values.map(String::from).to_vec();
-            repo.save(&record)?;
+        use memonbooks::backend::reports::template_design::{seed_standard, TemplateStore};
+        let store = TemplateStore::new(db.clone());
+        if store.list(company_id)?.is_empty() {
+            seed_standard(&store, company_id)?;
         }
     }
 

@@ -273,7 +273,7 @@ fn tree_row<'a>(state: &'a State, r: &'a TreeRow, theme: Theme) -> Element<'a, M
         .spacing(spacing::SPACE_8)
         .align_y(Alignment::Center);
     if r.company_id == state.current {
-        title = title.push(badges::status_pill(theme, "Current", BadgeTone::Neutral));
+        title = title.push(badges::primary_pill_sm(theme, "Current"));
     }
     let tone = if r.profile.status == "Active" { BadgeTone::Positive } else { BadgeTone::Neutral };
     let line = row![

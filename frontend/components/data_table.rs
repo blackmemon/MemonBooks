@@ -133,6 +133,8 @@ impl Row {
 const NARROW_WIDTH: f32 = 1180.0;
 /// Pixels per `FillPortion` unit when a flat table is narrow.
 const NARROW_UNIT: f32 = 44.0;
+/// The least pixels per portion a narrow table squeezes to before it scrolls.
+const FIT_UNIT: f32 = 30.0;
 const NARROW_FILL: f32 = 220.0;
 /// About how wide the portioned columns together are when narrow.
 const NARROW_TOTAL: f32 = 880.0;
@@ -291,7 +293,33 @@ fn render<'a, Message: Clone + 'a>(
         .sum();
     // Wide enough for the longest values: at least `NARROW_UNIT` pixels a
     // portion, and about `NARROW_TOTAL` pixels for the portioned columns.
-    let unit = if portions > 0.0 { (NARROW_TOTAL / portions).max(NARROW_UNIT) } else { NARROW_UNIT };
+    let mut unit = if portions > 0.0 { (NARROW_TOTAL / portions).max(NARROW_UNIT) } else { NARROW_UNIT };
+    // On a tablet or phone-sized window a table with few columns squeezes
+    // into the page instead of scrolling (the artifact's columns take their
+    // natural widths): use the width the page leaves, down to `FIT_UNIT`.
+    let window = crate::frontend::components::font_scale::window_width();
+    if narrow && portions > 0.0 && window < 1024.0 {
+        let visible_count = columns
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| visible_columns.get(*i).copied().unwrap_or(true))
+            .count();
+        let fixed: f32 = columns
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| visible_columns.get(*i).copied().unwrap_or(true))
+            .map(|(_, c)| if let Length::Fixed(w) = c.width { w } else { 0.0 })
+            .sum();
+        let overhead = 2.0 * spacing::MD
+            + spacing::MD * visible_count.saturating_sub(1) as f32
+            + if has_selection { 24.0 + spacing::MD } else { 0.0 }
+            + if flat_slot { FLAT_ACTION_WIDTH + spacing::MD } else { 0.0 }
+            + fixed;
+        let fit = (window - 2.0 * spacing::page_gutter() - 2.0 - overhead) / portions;
+        if fit >= FIT_UNIT && fit < unit {
+            unit = fit;
+        }
+    }
     let columns: Vec<ColumnDef<'a>> = if narrow {
         columns
             .into_iter()

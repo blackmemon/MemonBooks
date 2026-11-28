@@ -147,6 +147,7 @@ impl SettingsStore {
         if setting.number && value.parse::<f64>().map_or(true, |n| n < 0.0) {
             return Err(AppError::Validation(format!("{} must be a number that is not negative", setting.label)));
         }
+        let old = self.get(company, key);
         self.db.with_connection(|c| {
             c.execute(
                 "INSERT INTO app_settings(company_id, key, value) VALUES (?1,?2,?3)
@@ -155,7 +156,7 @@ impl SettingsStore {
             )?;
             Ok(())
         })?;
-        crate::backend::audit::audit_logs::record_change(&self.db, None, "setting_changed", "Setting", key, value);
+        crate::backend::audit::audit_logs::record_field_changes(&self.db, None, "setting_updated", "Setting", key, &[(setting.label, &old, value)]);
         Ok(())
     }
 

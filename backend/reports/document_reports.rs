@@ -57,13 +57,18 @@ fn paid_field(kind: Kind) -> &'static str {
     }
 }
 
+/// A line's amount before tax: quantity times price less the discount percentage.
+fn net_of_line(l: &std::collections::BTreeMap<String, String>) -> Decimal {
+    dec(get(l, "Qty")) * dec(get(l, "Unit Price")) * (Decimal::ONE - dec(get(l, "Discount")) / Decimal::from(100))
+}
+
 /// An invoice's amount before tax: quantity times price less discount over
 /// its lines (the total itself when the lines carry no prices).
 fn net_amount(d: &Document) -> Decimal {
     if d.lines.iter().all(|l| get(l, "Unit Price").is_empty()) {
         return dec(d.get("Total Amount"));
     }
-    d.lines.iter().map(|l| dec(get(l, "Qty")) * dec(get(l, "Unit Price")) - dec(get(l, "Discount"))).sum()
+    d.lines.iter().map(net_of_line).sum()
 }
 
 /// Sales or Purchase Summary: one row per month with the invoice count, the
@@ -132,7 +137,7 @@ pub fn sales_by_item(docs: &[Document]) -> ReportTable {
             entry.1 += if get(line, "Unit Price").is_empty() {
                 dec(get(line, "Total"))
             } else {
-                dec(get(line, "Qty")) * dec(get(line, "Unit Price")) - dec(get(line, "Discount"))
+                net_of_line(line)
             };
         }
     }
@@ -445,7 +450,7 @@ mod tests {
         d.lines = vec![line("1 · Small", "1", "10", "0"), line("2 · Big", "2", "100", "20")];
         let t = sales_by_item(&[d]);
         assert_eq!(t.columns, vec!["Item", "Quantity", "Net amount"]);
-        assert_eq!(t.rows[0], vec!["Big".to_string(), "2".to_string(), "180.00".to_string()]);
-        assert_eq!(t.totals.unwrap()[2], "190.00");
+        assert_eq!(t.rows[0], vec!["Big".to_string(), "2".to_string(), "160.00".to_string()]);
+        assert_eq!(t.totals.unwrap()[2], "170.00");
     }
 }

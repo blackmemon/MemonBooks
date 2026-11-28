@@ -130,7 +130,15 @@ pub fn inline_box<'a, M: Clone + 'a>(
     state: CheckState,
     on_press: M,
 ) -> Element<'a, M> {
-    button(Space::new(Length::Fill, Length::Fill))
+    let mark: Element<'a, M> = if state == CheckState::Checked {
+        container(crate::frontend::components::icons::icon(crate::frontend::components::icons::CHECK).size(crate::frontend::components::typography::filter_count()).color(theme.accent_front()))
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .into()
+    } else {
+        Space::new(Length::Fill, Length::Fill).into()
+    };
+    button(mark)
         .width(Length::Fixed(INDICATOR_WIDTH))
         .height(Length::Fixed(INDICATOR_HEIGHT))
         .padding(0)

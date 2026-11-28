@@ -133,7 +133,7 @@ impl CompanyProfileRepository {
     }
 
     /// Every company as a tree in display order: roots first, each followed by
-    /// its children (alphabetical), skipping the children of the ids in
+    /// its children (in creation order), skipping the children of the ids in
     /// `collapsed`.
     pub fn tree(&self, companies: &[(i64, String)], collapsed: &[i64]) -> AppResult<Vec<TreeRow>> {
         let profiles: Vec<(i64, String, CompanyProfile)> = companies
@@ -154,7 +154,7 @@ impl CompanyProfileRepository {
                 .iter()
                 .filter(|(_, _, p)| known(p.parent_id) == parent)
                 .collect();
-            children.sort_by_key(|a| a.1.to_lowercase());
+            children.sort_by_key(|a| a.0); // creation order, as the artifact lists them
             for (id, name, profile) in children {
                 let has_children = profiles.iter().any(|(_, _, p)| known(p.parent_id) == Some(*id));
                 rows.push(TreeRow { company_id: *id, name: name.clone(), profile: profile.clone(), depth, has_children });

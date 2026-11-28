@@ -11,10 +11,11 @@ use rusqlite::params;
 use crate::backend::core::errors::AppResult;
 use crate::database::database::{Database, Migration};
 
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    version: 401,
-    name: "audit_logs_schema",
-    sql: "CREATE TABLE audit_logs (
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 401,
+        name: "audit_logs_schema",
+        sql: "CREATE TABLE audit_logs (
         id          INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id     INTEGER,
         action      TEXT NOT NULL,
@@ -23,7 +24,16 @@ pub const MIGRATIONS: &[Migration] = &[Migration {
         detail      TEXT,
         occurred_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
     );",
-}];
+    },
+    // The Change Log's Field, Old value and New value columns.
+    Migration {
+        version: 2300,
+        name: "audit_logs_changed_fields",
+        sql: "ALTER TABLE audit_logs ADD COLUMN field TEXT;
+        ALTER TABLE audit_logs ADD COLUMN old_value TEXT;
+        ALTER TABLE audit_logs ADD COLUMN new_value TEXT;",
+    },
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditLog {
@@ -94,6 +104,24 @@ pub struct LogRow {
     pub detail: String,
     /// Success, Failed or Denied.
     pub result: String,
+    /// What a change touched and its value before and after (empty when the
+    /// event is not a field change).
+    pub field: String,
+    pub old_value: String,
+    pub new_value: String,
+}
+
+impl LogRow {
+    /// The Change Log's Action: Created, Updated or Deleted for the
+    /// artifact's record events, the event's own name for any other.
+    pub fn change_action(&self) -> String {
+        match self.event.as_str() {
+            "Record created" => "Created".into(),
+            "Record updated" => "Updated".into(),
+            "Record deleted" => "Deleted".into(),
+            other => other.to_string(),
+        }
+    }
 }
 
 /// The artifact's event names for the actions it knows; any other action
@@ -110,7 +138,19 @@ pub fn event_label(action: &str) -> String {
         "export" => return "Export".into(),
         _ => {}
     }
-    let last = action.rsplit('.').next().unwrap_or(action).replace('_', " ");
+    let last = action.rsplit('.').next().unwrap_or(action);
+    if action.starts_with("change.") {
+        if last.ends_with("_created") {
+            return "Record created".into();
+        }
+        if last.ends_with("_updated") {
+            return "Record updated".into();
+        }
+        if last.ends_with("_deleted") {
+            return "Record deleted".into();
+        }
+    }
+    let last = last.replace('_', " ");
     let mut chars = last.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
@@ -133,6 +173,25 @@ pub fn result_of(action: &str) -> &'static str {
 /// unposted. The Change Log shows these; the Audit Log shows everything.
 pub fn record_change(db: &Database, user_id: Option<i64>, what: &str, entity_type: &str, entity_id: &str, detail: &str) {
     record_event(db, user_id, &format!("change.{what}"), entity_type, entity_id, detail);
+}
+
+/// One changed field: its name, the value before and the value after.
+pub type FieldChange<'a> = (&'a str, &'a str, &'a str);
+
+/// Records an update as one Change Log row per changed field (`what` as in
+/// [`record_change`], e.g. `list_updated`). Fields whose value did not change
+/// are not recorded, so an unchanged save leaves no row.
+pub fn record_field_changes(db: &Database, user_id: Option<i64>, what: &str, entity_type: &str, entity_id: &str, changes: &[FieldChange<'_>]) {
+    let _ = db.with_connection(|conn| {
+        for (field, old, new) in changes.iter().filter(|(_, old, new)| old != new) {
+            conn.execute(
+                "INSERT INTO audit_logs (user_id, action, entity_type, entity_id, detail, field, old_value, new_value)
+                 VALUES (?1, ?2, ?3, NULLIF(?4, ''), ?5, ?6, ?7, ?8)",
+                params![user_id, format!("change.{what}"), Some(entity_type).filter(|t| !t.is_empty()), entity_id, format!("{field}: {old} -> {new}"), field, old, new],
+            )?;
+        }
+        Ok(())
+    });
 }
 
 /// Records any audit event (sign-ins, denials, exports) at the current time.
@@ -162,7 +221,8 @@ pub fn search(db: &Database, prefix: &str, query: &str, limit: i64) -> AppResult
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     let rows = db.with_connection(|conn| {
         let mut stmt = conn.prepare(
-            "SELECT a.id, a.occurred_at, a.user_id, u.display_name, a.action, COALESCE(a.entity_type, ''), COALESCE(a.entity_id, ''), COALESCE(a.detail, '')
+            "SELECT a.id, a.occurred_at, a.user_id, u.display_name, a.action, COALESCE(a.entity_type, ''), COALESCE(a.entity_id, ''), COALESCE(a.detail, ''),
+                    COALESCE(a.field, ''), COALESCE(a.old_value, ''), COALESCE(a.new_value, '')
              FROM audit_logs a LEFT JOIN users u ON u.id = a.user_id
              WHERE a.action LIKE ?1 || '%' ORDER BY a.occurred_at DESC, a.id DESC LIMIT ?2",
         )?;
@@ -181,6 +241,9 @@ pub fn search(db: &Database, prefix: &str, query: &str, limit: i64) -> AppResult
                 action,
                 entity: format!("{} {}", r.get::<_, String>(5)?, r.get::<_, String>(6)?).trim().to_string(),
                 detail: r.get(7)?,
+                field: r.get(8)?,
+                old_value: r.get(9)?,
+                new_value: r.get(10)?,
             })
         })?;
         mapped.collect::<Result<Vec<_>, _>>().map_err(crate::backend::core::errors::AppError::from)
@@ -188,7 +251,7 @@ pub fn search(db: &Database, prefix: &str, query: &str, limit: i64) -> AppResult
     Ok(rows
         .into_iter()
         .filter(|row| {
-            let haystack = format!("{} {} {} {}", row.action, row.entity, row.detail, row.user).to_lowercase();
+            let haystack = format!("{} {} {} {} {} {}", row.action, row.entity, row.detail, row.user, row.old_value, row.new_value).to_lowercase();
             words.iter().all(|w| haystack.contains(w))
         })
         .take(limit as usize)
@@ -266,6 +329,20 @@ mod tests {
         assert_eq!(recent.len(), 2);
         assert_eq!(recent[0].action, "roles.updated");
         assert_eq!(recent[1].action, "auth.login_succeeded");
+    }
+
+    #[test]
+    fn field_changes_keep_the_old_and_new_value_and_skip_unchanged_fields() {
+        let db = db_with_schema();
+        record_field_changes(&db, Some(1), "list_updated", "Stores", "ST-01", &[("City", "Karachi", "Lahore"), ("Phone", "1", "1"), ("Status", "Active", "Archived")]);
+        let rows = search(&db, "change.", "", 10).unwrap();
+        assert_eq!(rows.len(), 2, "the unchanged Phone leaves no row");
+        let city = rows.iter().find(|r| r.field == "City").unwrap();
+        assert_eq!((city.old_value.as_str(), city.new_value.as_str()), ("Karachi", "Lahore"));
+        assert_eq!(city.event, "Record updated");
+        assert_eq!(city.change_action(), "Updated");
+        assert_eq!(search(&db, "change.", "lahore", 10).unwrap().len(), 1, "old and new values are searchable");
+        assert_eq!(event_label("change.list_created"), "Record created");
     }
 
     #[test]

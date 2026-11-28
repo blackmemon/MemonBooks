@@ -251,10 +251,10 @@ impl Kind {
                 "Date",
                 "Vendor",
                 "Purchase Invoice",
-                "Mailing Address",
-                "Shipping Address",
                 "Reason for Return",
                 "Location",
+                "Mailing Address",
+                "Shipping Address",
             ],
             GoodsReceipt => vec![
                 "Date",
@@ -285,11 +285,11 @@ impl Kind {
                 "Date",
                 "Link to Sale Order",
                 "Customer",
+                "Location",
                 "Vehicle No",
                 "Driver Name",
                 "Driver Phone",
                 "Delivery Address",
-                "Location",
             ],
             SaleInvoice => vec![
                 "Date",
@@ -297,39 +297,34 @@ impl Kind {
                 "Link to Sale Order",
                 "Customer",
                 "Due Date",
-                "Location",
                 "Delivery Address",
+                "Location",
             ],
             SaleReturn => vec![
                 "Date",
                 "Customer",
                 "Sale Invoice",
-                "Delivery Address",
                 "Reason for Return",
                 "Location",
+                "Delivery Address",
             ],
             JournalVoucher => vec!["Date", "Voucher Type", "Reference", "Narration"],
             CashReceipt | BankReceipt | CashPayment | BankPayment => {
+                // The artifact's money form: type, account, reference and
+                // narration; the party is picked on each line.
                 let mut f = vec![
-                    "Receipt Type",
                     "Date",
-                    if matches!(self, CashReceipt | BankReceipt) {
-                        "Customer"
-                    } else {
-                        "Vendor"
-                    },
-                    "Mailing Address",
-                    "Shipping Address",
-                    "Contra Account",
+                    "Receipt Type",
                     if matches!(self, BankReceipt | BankPayment) {
                         "Bank Account"
                     } else {
                         "Cash Account"
                     },
+                    "Contra Account",
                     "Reference",
                     "Narration",
                 ];
-                if matches!(self, BankReceipt | BankPayment) {
+                if matches!(self, BankPayment) {
                     f.extend(["Payment Mode", "Cheque No", "Cheque Date", "Drawee Bank"]);
                 }
                 f
@@ -461,21 +456,14 @@ impl Kind {
     pub fn lines(self) -> &'static [&'static str] {
         use Kind::*;
         match self {
-            PurchaseOrder => &["Item", "Qty", "Rate", "Tax %", "Total"],
-            PurchaseInvoice | PurchaseReturn | SaleReturn => &[
+            PurchaseOrder => &["Item", "Qty", "Rate", "Discount", "Tax %", "Total"],
+            PurchaseInvoice | PurchaseReturn => {
+                &["Item", "Qty", "Unit Price", "Discount", "Tax %", "Total"]
+            }
+            Quotation | SaleOrder | SaleInvoice | SaleReturn => &[
                 "Item",
-                "Description",
-                "Qty",
-                "Unit Price",
-                "Discount",
-                "Tax %",
-                "Total",
-            ],
-            Quotation | SaleOrder | SaleInvoice => &[
-                "Item",
-                "Description",
-                "Qty",
                 "Price Type",
+                "Qty",
                 "Unit Price",
                 "Discount",
                 "Tax %",
@@ -483,30 +471,33 @@ impl Kind {
             ],
             GoodsReceipt => &[
                 "Item",
-                "Description",
                 "Ordered",
                 "Received",
                 "Accepted",
                 "Rejected",
                 "Unit Cost",
+                "Discount",
+                "Tax %",
                 "Total",
             ],
             DeliveryChallan => &[
                 "Item",
-                "Description",
+                "Price Type",
                 "Ordered",
                 "Delivered",
                 "Unit Price",
+                "Discount",
+                "Tax %",
                 "Total",
             ],
-            CashReceipt | BankReceipt => &["Customer", "Amount", "Invoices"],
+            CashReceipt | BankReceipt => &["Customer", "Amount", "Narration"],
             CashPayment | BankPayment => &[
                 "Vendor",
                 "Amount",
                 "WHT %",
                 "WHT Amount",
                 "Net Amount",
-                "Invoices",
+                "Narration",
             ],
             JournalVoucher => &["Account", "Narration", "Debit", "Credit"],
             _ => &[],
@@ -684,6 +675,11 @@ impl Document {
     pub fn set(&mut self, k: &str, v: impl Into<String>) {
         self.fields.insert(k.into(), v.into());
     }
+    /// A money document of the Account type (a petty receipt, in the old
+    /// wording) moves money against one account instead of the party's.
+    pub fn is_account_type(&self) -> bool {
+        matches!(self.get("Receipt Type"), "Account" | "Petty")
+    }
     pub fn locked(&self) -> bool {
         self.transaction_id.is_some()
             || matches!(self.status.as_str(), "Posted" | "Cancelled" | "Paid")
@@ -692,6 +688,7 @@ impl Document {
         let mut total = Decimal::ZERO;
         let mut qty = Decimal::ZERO;
         let mut wht = Decimal::ZERO;
+        let mut discount = Decimal::ZERO;
         let mut dr = Decimal::ZERO;
         let mut cr = Decimal::ZERO;
         for l in &mut self.lines {
@@ -701,6 +698,13 @@ impl Document {
                 _ => num(l, "Qty")?,
             };
             qty += quantity;
+            if self.kind == Kind::GoodsReceipt {
+                let received = num(l, "Received")?;
+                if quantity > received {
+                    return invalid("Accepted quantity cannot be more than received");
+                }
+                l.insert("Rejected".into(), (received - quantity).to_string());
+            }
             let amount = if self.kind == Kind::JournalVoucher {
                 dr += num(l, "Debit")?;
                 cr += num(l, "Credit")?;
@@ -720,11 +724,13 @@ impl Document {
                 } else {
                     "Unit Price"
                 };
-                let base = quantity * num(l, rate)? - num(l, "Discount")?;
-                if base < Decimal::ZERO {
-                    return invalid("Discount exceeds line amount");
+                let price = num(l, rate)?;
+                let percent = num(l, "Discount")?;
+                if percent > Decimal::from(100) {
+                    return invalid("Discount cannot be more than 100 %");
                 }
-                (base * (Decimal::ONE + num(l, "Tax %")? / Decimal::from(100))).round_dp(2)
+                discount += line_discount(quantity, price, percent);
+                line_total(quantity, price, percent, num(l, "Tax %")?)
             };
             l.insert("Total".into(), amount.to_string());
             total += amount;
@@ -732,16 +738,7 @@ impl Document {
         if !self.lines.is_empty() {
             self.set("Total Amount", total.to_string());
             self.set("Total Qty", qty.to_string());
-            self.set(
-                "Total Discount",
-                self.lines
-                    .iter()
-                    .map(|l| num(l, "Discount"))
-                    .collect::<AppResult<Vec<_>>>()?
-                    .iter()
-                    .sum::<Decimal>()
-                    .to_string(),
-            );
+            self.set("Total Discount", discount.to_string());
             self.set("WHT Amount", wht.to_string());
             self.set("Net Amount to Pay", (total - wht).to_string());
             self.set("Total Debit", dr.to_string());
@@ -872,8 +869,7 @@ impl Document {
                 }
             }
         }
-        if matches!(self.kind, Kind::BankPayment | Kind::BankReceipt)
-            && self.get("Payment Mode") == "Cheque"
+        if matches!(self.kind, Kind::BankPayment) && self.get("Payment Mode") == "Cheque"
         {
             if self.get("Cheque No").trim().is_empty() {
                 return invalid("Enter the cheque number.");
@@ -941,6 +937,39 @@ impl Document {
         Ok(d)
     }
 }
+/// What a trade line's amount is made of: quantity (accepted for a goods
+/// receipt, delivered for a challan), price, discount % and tax %.
+pub fn line_figures(kind: Kind, l: &Fields) -> (Decimal, Decimal, Decimal, Decimal) {
+    let n = |k: &str| get(l, k).trim().parse::<Decimal>().unwrap_or_default();
+    let (qty, price) = match kind {
+        Kind::GoodsReceipt => (n("Accepted"), n("Unit Cost")),
+        Kind::DeliveryChallan => (n("Delivered"), n("Unit Price")),
+        Kind::PurchaseOrder => (n("Qty"), n("Rate")),
+        _ => (n("Qty"), n("Unit Price")),
+    };
+    (qty, price, n("Discount"), n("Tax %"))
+}
+/// The price an item has for a line: its cost on a purchase document, else
+/// its retail or wholesale price by the line's Price Type.
+pub fn item_price(kind: Kind, price_type: &str, cost: Decimal, retail: Decimal, wholesale: Decimal) -> Decimal {
+    if matches!(kind, Kind::PurchaseOrder | Kind::GoodsReceipt | Kind::PurchaseInvoice | Kind::PurchaseReturn) {
+        cost
+    } else if price_type == "Wholesale" {
+        wholesale
+    } else {
+        retail
+    }
+}
+/// The discount on a line: quantity times price times the percentage.
+pub fn line_discount(quantity: Decimal, price: Decimal, percent: Decimal) -> Decimal {
+    (quantity * price * percent / Decimal::from(100)).round_dp(2)
+}
+/// A line's amount: quantity times price, less the discount percentage, plus
+/// the tax percentage on what is left (the artifact's `qty*price*(1-disc/100)*(1+tax/100)`).
+pub fn line_total(quantity: Decimal, price: Decimal, percent: Decimal, tax: Decimal) -> Decimal {
+    (quantity * price * (Decimal::ONE - percent / Decimal::from(100)) * (Decimal::ONE + tax / Decimal::from(100)))
+        .round_dp(2)
+}
 pub const ALLOWANCES: [&str; 6] = [
     "House Allowance",
     "Transport Allowance",
@@ -995,6 +1024,7 @@ pub fn calculated(s: &str) -> bool {
             | "Total"
             | "Total Debit"
             | "Total Credit"
+            | "Rejected"
             | "WHT Amount"
             | "Net Amount"
             | "Net Amount to Pay"
@@ -1090,9 +1120,9 @@ pub fn options(s: &str) -> &'static [&'static str] {
         | "Bonus Eligibility"
         | "Commission / Incentive" => &["No", "Yes"],
         "Add to report" => &["Yes", "No"],
-        "Price Type" => &["Retail", "Wholesale", "Custom"],
+        "Price Type" => &["Retail", "Wholesale"],
         "Shipping Via" => &["Road", "Air", "Sea", "Courier"],
-        "Receipt Type" => &["Party", "Petty", "Multiparty"],
+        "Receipt Type" => &["Party", "Account"],
         "Payment Mode" => &["Cash", "Cheque", "Online Transfer", "Card"],
         "Voucher Type" => &["Adjustment", "Transfer", "Accrual", "Opening", "Closing"],
         "Gender" => &["Male", "Female"],

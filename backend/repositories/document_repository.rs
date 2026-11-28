@@ -230,18 +230,11 @@ fn set_field(d: &mut Document, n: i64, k: String, v: String) {
         d.lines[n as usize].insert(k, v);
     }
 }
-/// The next document number: the kind's prefix and one more than the highest
-/// number in use, never below 1001 -- the artifact's `nextNo`.
+/// The next document number (Settings, Templates, Numbering): the prefix and
+/// one more than the highest number in use, never below the first number --
+/// the artifact's `nextNo`.
 fn next_number(c: &Connection, company: i64, kind: Kind) -> AppResult<String> {
-    let prefix = format!("{}-", kind.prefix());
-    let mut q = c.prepare("SELECT number FROM workflow_documents WHERE company_id=? AND kind=? AND number IS NOT NULL")?;
-    let highest = q
-        .query_map(params![company, kind.label()], |r| r.get::<_, String>(0))?
-        .filter_map(Result::ok)
-        .filter_map(|n| n.strip_prefix(&prefix).and_then(|t| t.parse::<u64>().ok()))
-        .max()
-        .unwrap_or(0);
-    Ok(format!("{prefix}{}", highest.max(1000) + 1))
+    crate::backend::settings::numbering::next_number(c, company, kind)
 }
 fn read(c: &Connection, company: i64, id: i64) -> AppResult<Document> {
     let (kind,number,status,transaction_id,revision,archived)=c.query_row("SELECT kind,number,status,transaction_id,revision,archived FROM workflow_documents WHERE company_id=? AND id=?",params![company,id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<i64>>(3)?,r.get::<_,i64>(4)?,r.get::<_,i64>(5)?)))?;
@@ -374,7 +367,7 @@ fn post_subledger(
     if matches!(
         d.kind,
         CashReceipt | BankReceipt | CashPayment | BankPayment
-    ) && d.get("Receipt Type") == "Petty"
+    ) && d.is_account_type()
     {
         return Ok(());
     }

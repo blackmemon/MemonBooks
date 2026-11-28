@@ -221,6 +221,7 @@ mod tests {
         let row = |user: &str, entity: &str| LogRow {
             id: 1, time: String::new(), user: user.into(), action: String::new(), event: "Record viewed".into(),
             entity: entity.into(), detail: String::new(), result: "Success".into(),
+            field: String::new(), old_value: String::new(), new_value: String::new(),
         };
         let rows = vec![row("Ayesha", "Sale Invoice SI-4003"), row("Omar", "Customers CSV"), row("Zainab", "Customer Al-Noor")];
         assert_eq!(record_type("Sale Invoice SI-4003"), "Sale Invoice");

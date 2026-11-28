@@ -9,7 +9,6 @@ use iced::{Element, Length};
 
 use crate::backend::audit::audit_logs::{self, AuditFilter, LogRow};
 use crate::backend::audit::security::{self, Disclosure, FailedSignIn};
-use crate::backend::reports::document_print::{self, PageSetup, PrintOptions};
 use crate::backend::services::auth_service::AuthService;
 use crate::database::exports::csv;
 use crate::backend::master_lists::settings_store::{SettingsStore, SETTINGS};
@@ -17,12 +16,13 @@ use crate::backend::master_lists::ListKind;
 use crate::backend::notifications::templates::render;
 use crate::frontend::components::badges::BadgeTone;
 use crate::frontend::components::colors::Theme;
-use crate::frontend::components::{calendar, datepicker, dialogs, tabs};
+use crate::frontend::components::{calendar, datepicker, dialogs};
 use crate::frontend::components::record_drawer::{Field, FieldKind};
 use crate::frontend::components::data_table::{self, Cell, ColumnDef, Row};
 use crate::frontend::components::{
     button as button_style, card_blocks, dropdown, fonts, inputs, labels, list_page, search, spacing, typography,
 };
+use crate::frontend::views::settings::templates_view;
 use crate::frontend::views::setup::master_list_view;
 use crate::frontend::views::Ctx;
 
@@ -81,45 +81,9 @@ pub struct State {
     /// The Add disclosure dialog: date, shared with, record, reason.
     pub disclosure: Option<[String; 4]>,
     pub disclosure_errors: Vec<String>,
-    /// 0 Library, 1 Print & PDF.
-    pub tpl_sub: usize,
-    pub tpl_draft: Option<TemplateDraft>,
-    pub tpl_errors: Vec<String>,
+    /// The Templates tab (print designer).
+    pub templates: templates_view::State,
 }
-
-/// The Print & PDF designer's unsaved choices for one template record.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TemplateDraft {
-    pub id: i64,
-    pub name: String,
-    pub size: String,
-    pub orientation: String,
-    /// Top, right, bottom, left margins in millimetres, as typed.
-    pub margins: [String; 4],
-    pub font_size: String,
-    pub copies: String,
-    pub header: String,
-    pub footer: String,
-}
-
-impl TemplateDraft {
-    fn options(&self) -> PrintOptions {
-        let number = |v: &str, d: f32| v.trim().parse::<f32>().unwrap_or(d);
-        PrintOptions {
-            size: self.size.clone(),
-            landscape: self.orientation == "Landscape",
-            header: self.header.clone(),
-            footer: self.footer.clone(),
-            margins_mm: [number(&self.margins[0], -1.0), number(&self.margins[1], -1.0), number(&self.margins[2], -1.0), number(&self.margins[3], -1.0)],
-            font_size: number(&self.font_size, 0.0),
-            copies: self.copies.trim().parse().unwrap_or(0),
-            ..PrintOptions::default()
-        }
-    }
-}
-
-/// The page sizes the designer offers.
-pub const PAGE_SIZES: [&str; 6] = ["A3", "A4", "A5", "Letter", "Thermal 80mm", "Thermal 58mm"];
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -146,12 +110,7 @@ pub enum Message {
     DisclosureField(usize, String),
     SaveDisclosure,
     CancelDisclosure,
-    TemplateSub(usize),
-    TemplatePick(String),
-    /// Designer field: 0 size, 1 orientation, 2..=5 margins, 6 font size, 7 copies.
-    TemplateField(usize, String),
-    SaveTemplate,
-    DiscardTemplate,
+    Templates(templates_view::Message),
 }
 
 /// The settings group a tab shows: Business, Security or Compliance.
@@ -181,12 +140,8 @@ fn open_tab(state: &mut State, ctx: &Ctx) {
             refresh_log(state, ctx);
         }
         3 => {
-            state.list = master_list_view::load(ctx, ListKind::PrintTemplates);
-            state.tpl_draft = None;
-            state.tpl_errors.clear();
-            if state.tpl_sub == 1 {
-                pick_template(state, ctx, None);
-            }
+            let sub = state.templates.sub;
+            state.templates = templates_view::load(ctx, sub);
         }
         4 => state.list = master_list_view::load(ctx, ListKind::EmailTemplates),
         5 => state.list = master_list_view::load(ctx, ListKind::PaymentTerms),
@@ -214,32 +169,6 @@ fn load_compliance(state: &mut State, ctx: &Ctx) {
     if state.record_type.is_empty() {
         state.record_type = security::RECORD_TYPES[0].to_string();
     }
-}
-
-/// Loads the designer's draft for the template named `name` (the first when
-/// none is given or found).
-fn pick_template(state: &mut State, ctx: &Ctx, name: Option<&str>) {
-    let record = name
-        .and_then(|n| state.list.records.iter().find(|r| r.name == n))
-        .or_else(|| state.list.records.first());
-    state.tpl_errors.clear();
-    state.tpl_draft = record.and_then(|r| {
-        let id = r.id?;
-        let setup = document_print::page_setup(&ctx.db, id);
-        let value = |i: usize| r.values.get(i).cloned().unwrap_or_default();
-        let mm = |v: f32| format!("{v}");
-        Some(TemplateDraft {
-            id,
-            name: r.name.clone(),
-            size: Some(value(6)).filter(|v| PAGE_SIZES.contains(&v.as_str())).unwrap_or_else(|| if value(6) == "Thermal" { "Thermal 80mm".into() } else { "A4".into() }),
-            orientation: Some(value(7)).filter(|v| !v.is_empty()).unwrap_or_else(|| "Portrait".into()),
-            margins: setup.margins_mm.map(mm),
-            font_size: mm(setup.font_size),
-            copies: setup.copies.to_string(),
-            header: value(1),
-            footer: value(2),
-        })
-    });
 }
 
 fn refresh_log(state: &mut State, ctx: &Ctx) {
@@ -382,32 +311,11 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx) {
                 }
             }
         }
-        Message::TemplateSub(sub) => {
-            state.tpl_sub = sub.min(1);
-            state.error = None;
-            if sub == 1 {
-                pick_template(state, ctx, None);
-            }
+        Message::Templates(inner) => {
+            templates_view::update(&mut state.templates, inner, ctx);
+            state.message = state.templates.message.clone();
+            state.error = state.templates.error.clone();
         }
-        Message::TemplatePick(name) => pick_template(state, ctx, Some(&name)),
-        Message::TemplateField(i, value) => {
-            if let Some(d) = state.tpl_draft.as_mut() {
-                match i {
-                    0 => d.size = value,
-                    1 => d.orientation = value,
-                    2..=5 => d.margins[i - 2] = value,
-                    6 => d.font_size = value,
-                    _ => d.copies = value,
-                }
-                state.tpl_errors.clear();
-            }
-        }
-        Message::DiscardTemplate => {
-            let name = state.tpl_draft.as_ref().map(|d| d.name.clone());
-            pick_template(state, ctx, name.as_deref());
-            state.message = Some("Changes discarded".into());
-        }
-        Message::SaveTemplate => save_template(state, ctx),
         Message::LogPage(page) => state.log_page = page,
         Message::List(inner) => master_list_view::update(&mut state.list, inner, ctx),
         Message::LogQuery(query) => {
@@ -415,36 +323,6 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx) {
             state.log_page = 0;
             refresh_log(state, ctx);
         }
-    }
-}
-
-/// Saves the designer's draft: the size and orientation on the template
-/// record, the margins, text size and copies in the page setup.
-fn save_template(state: &mut State, ctx: &Ctx) {
-    let Some(draft) = state.tpl_draft.clone() else { return };
-    let options = draft.options();
-    let problems = document_print::page_problems(&options);
-    if !problems.is_empty() {
-        state.tpl_errors = problems;
-        return;
-    }
-    let setup = PageSetup { margins_mm: options.margins_mm, font_size: options.font_size, copies: options.copies };
-    let repo = crate::backend::master_lists::MasterListRepository::new(ctx.db.clone());
-    let Some(mut record) = state.list.records.iter().find(|r| r.id == Some(draft.id)).cloned() else { return };
-    record.values.resize(record.list.fields().len(), String::new());
-    record.values[6] = draft.size.clone();
-    record.values[7] = draft.orientation.clone();
-    let result = repo
-        .save(&record)
-        .and_then(|_| document_print::save_page_setup(&ctx.db, draft.id, &draft.size, options.landscape, setup));
-    match result {
-        Ok(()) => {
-            crate::backend::audit::audit_logs::record_change(&ctx.db, None, "template_saved", "Template", &record.name, "Page setup");
-            state.list = master_list_view::load(ctx, ListKind::PrintTemplates);
-            pick_template(state, ctx, Some(&draft.name));
-            state.message = Some("Template saved".into());
-        }
-        Err(err) => state.tpl_errors = err.to_string().lines().map(String::from).collect(),
     }
 }
 
@@ -788,10 +666,12 @@ fn log_table<'a>(state: &'a State, theme: Theme, all: &[&'a LogRow]) -> Element<
     let columns = if change {
         vec![
             ColumnDef::new("When", Length::FillPortion(2)),
-            ColumnDef::new("Record", Length::FillPortion(2)),
+            ColumnDef::new("Record", Length::FillPortion(3)),
             ColumnDef::new("User", Length::FillPortion(1)),
             ColumnDef::new("Action", Length::FillPortion(2)),
-            ColumnDef::new("Detail", Length::FillPortion(3)),
+            ColumnDef::new("Field", Length::FillPortion(2)),
+            ColumnDef::new("Old value", Length::FillPortion(2)),
+            ColumnDef::new("New value", Length::FillPortion(2)),
         ]
     } else {
         vec![
@@ -810,8 +690,11 @@ fn log_table<'a>(state: &'a State, theme: Theme, all: &[&'a LogRow]) -> Element<
                     Cell::text(r.time.clone()),
                     Cell::text(r.entity.clone()),
                     Cell::text(r.user.clone()),
-                    Cell::text(r.event.clone()),
-                    Cell::text(if r.detail.is_empty() { "—".to_string() } else { r.detail.clone() }),
+                    Cell::text(r.change_action()),
+                    Cell::text(dash(&r.field)),
+                    Cell::text(dash(&r.old_value)),
+                    // A change with no field (a new record) shows what it was set to.
+                    Cell::text(if r.field.is_empty() { dash(&r.detail) } else { dash(&r.new_value) }),
                 ])
             } else {
                 Row::new(vec![
@@ -843,7 +726,7 @@ fn log_table<'a>(state: &'a State, theme: Theme, all: &[&'a LogRow]) -> Element<
         data_table::view_flat(
             theme,
             columns,
-            &[true; 5],
+            &[true; 7],
             rows,
             None,
             |_, _| Message::LogPage(0),
@@ -871,6 +754,11 @@ fn log_table<'a>(state: &'a State, theme: Theme, all: &[&'a LogRow]) -> Element<
     list_page::card(theme, column![head, table].into(), footer)
 }
 
+/// A value, or a dash when it is empty.
+fn dash(value: &str) -> String {
+    if value.is_empty() { "—".to_string() } else { value.to_string() }
+}
+
 fn gutter() -> iced::Padding {
     iced::Padding { top: 0.0, right: spacing::page_gutter(), bottom: spacing::page_gutter(), left: spacing::page_gutter() }
 }
@@ -893,8 +781,8 @@ pub fn overlay(state: &State, theme: Theme) -> Option<Element<'_, Message>> {
             on_save: Message::SaveDisclosure,
         }));
     }
-    if state.tab == 3 && state.tpl_sub == 1 {
-        return None;
+    if state.tab == 3 {
+        return templates_view::overlay(&state.templates, theme).map(|e| e.map(Message::Templates));
     }
     if matches!(state.tab, 3..=5) {
         return master_list_view::overlay(&state.list, theme).map(|e| e.map(Message::List));
@@ -902,175 +790,30 @@ pub fn overlay(state: &State, theme: Theme) -> Option<Element<'_, Message>> {
     None
 }
 
-/// The Templates tab: Library (the list) and Print & PDF (the designer).
-fn templates_page<'a>(state: &State, theme: Theme, content: Element<'a, Message>) -> Element<'a, Message> {
-    let tabs = tabs::segmented(theme, &[("Library".to_string(), None), ("Print & PDF".to_string(), None)], state.tpl_sub, Message::TemplateSub);
-    column![
-        container(row![tabs, Space::with_width(Length::Fill)]).padding(iced::Padding { bottom: spacing::SPACE_12, ..gutter() }),
-        content,
-    ]
-    .into()
-}
-
-/// Print & PDF: pick a template, set its page and see the page at its real
-/// proportions.
-fn designer(state: &State, theme: Theme) -> Element<'_, Message> {
-    let Some(d) = &state.tpl_draft else {
-        return container(labels::muted(theme, "There are no templates yet. Open the Library and add one.", typography::label())).padding(gutter()).into();
-    };
-    let names: Vec<String> = state.list.records.iter().map(|r| r.name.clone()).collect();
-    let select = |options: Vec<String>, value: &str, i: usize| -> Element<'_, Message> {
-        dropdown::form_select(theme, options, Some(value.to_string()), move |v: String| Message::TemplateField(i, v)).width(Length::Fill).into()
-    };
-    let number = |value: &str, i: usize| text_box(theme, "", value, move |v| Message::TemplateField(i, v));
-    let options = d.options();
-    let thermal = d.size.starts_with("Thermal");
-    let (pw, ph) = pdf_size_mm(&options);
-    let (aw, ah) = document_print::printable_area_mm(&options);
-    let read_only = |value: String| -> Element<'_, Message> {
-        text_input("", &value).style(inputs::text(theme)).size(typography::form_input()).padding([spacing::SPACE_10, spacing::SPACE_12]).width(Length::Fill).into()
-    };
-    let record_type = state.list.records.iter().find(|r| r.id == Some(d.id)).and_then(|r| r.values.first().cloned()).unwrap_or_default();
-    let template = card_blocks::card(
-        theme,
-        "Template",
-        &record_type,
-        card_blocks::grid(
-            vec![(
-                2,
-                card_blocks::field(
-                    theme,
-                    "Template",
-                    dropdown::form_select(theme, names, Some(d.name.clone()), Message::TemplatePick).width(Length::Fill).into(),
-                    1,
-                ),
-            )],
-            4,
-        ),
-    );
-    let hint = |value: &str| labels::muted(theme, value.to_string(), typography::caption());
-    fn field<'b>(theme: Theme, label: &str, body: Element<'b, Message>) -> (u16, Element<'b, Message>) {
-        (1, card_blocks::field(theme, label, body, 1))
-    }
-    let setup = card_blocks::card(
-        theme,
-        "Page setup and print settings",
-        "Applies to every PDF made from this template.",
-        card_blocks::grid(
-            vec![
-                field(theme, "Page size", column![select(PAGE_SIZES.iter().map(|v| v.to_string()).collect(), &d.size, 0), hint("Thermal receipts grow to fit the content.")].spacing(spacing::SPACE_6).into()),
-                field(
-                    theme,
-                    "Orientation",
-                    if thermal { column![read_only("Portrait".into()), hint("Thermal paper is always portrait.")].spacing(spacing::SPACE_6).into() } else { select(vec!["Portrait".into(), "Landscape".into()], &d.orientation, 1) },
-                ),
-                field(theme, "Top margin (mm)", number(&d.margins[0], 2)),
-                field(theme, "Right margin (mm)", number(&d.margins[1], 3)),
-                field(theme, "Bottom margin (mm)", number(&d.margins[2], 4)),
-                field(theme, "Left margin (mm)", number(&d.margins[3], 5)),
-                field(theme, "Font size (pt)", column![number(&d.font_size, 6), hint("From 5 to 30.")].spacing(spacing::SPACE_6).into()),
-                field(theme, "Copies per print", column![number(&d.copies, 7), hint("1 to 5. Extra copies are marked Copy 1, Copy 2 and so on.")].spacing(spacing::SPACE_6).into()),
-                field(theme, "Paper size", read_only(format!("{pw:.0} x {ph:.0} mm"))),
-                field(theme, "Printable area", read_only(format!("{aw} x {ah} mm"))),
-            ],
-            4,
-        ),
-    );
-    let small = |label: &'static str, message: Message, primary: bool| -> Element<'_, Message> {
-        let b = button(text(label).size(typography::caption()).font(fonts::MEDIUM)).padding([spacing::SPACE_8, spacing::SPACE_10]).on_press(message);
-        if primary { b.style(button_style::primary(theme)).into() } else { b.style(button_style::outlined(theme, false)).into() }
-    };
-    let mut page = column![template].spacing(spacing::SPACE_16);
-    if !state.tpl_errors.is_empty() {
-        page = page.push(error_card(theme, &state.tpl_errors.join("\n")));
-    }
-    page = page
-        .push(
-            row![
-                Space::with_width(Length::Fill),
-                small("Back to library", Message::TemplateSub(0), false),
-                small("Discard changes", Message::DiscardTemplate, false),
-                small("Save template", Message::SaveTemplate, true),
-            ]
-            .spacing(spacing::SPACE_8),
-        )
-        .push(setup);
-    page = page.push(page_preview(theme, d, &options));
-    scrollable(container(page).padding(iced::Padding { top: 0.0, ..gutter() }).width(Length::Fill)).height(Length::Fill).into()
-}
-
-/// The paper's size in millimetres for the options.
-fn pdf_size_mm(options: &PrintOptions) -> (f32, f32) {
-    crate::backend::reports::pdf::PageSpec::named(&options.size, options.landscape, 40).size_mm()
-}
-
-/// The widest the preview page is drawn.
-const PREVIEW_WIDTH: f32 = 560.0;
-
-/// A sample page at its real proportions: margins as padding, the header,
-/// a few lines and the footer at the chosen text size.
-fn page_preview<'a>(theme: Theme, d: &'a TemplateDraft, options: &PrintOptions) -> Element<'a, Message> {
-    let (pw, ph) = pdf_size_mm(options);
-    let scale = spacing::grown(PREVIEW_WIDTH) / pw.max(1.0);
-    let [top, right, bottom, left] = options.margins_mm.map(|m| m.max(0.0) * scale);
-    let size = (options.font_size.max(5.0) / crate::backend::reports::pdf::MM * scale).max(spacing::SPACE_8);
-    let line = |value: String| text(value).size(size).color(theme.text_primary());
-    let mut lines = column![].spacing(size * 0.4);
-    if !d.header.trim().is_empty() {
-        lines = lines.push(line(d.header.clone()).font(fonts::SEMIBOLD));
-    }
-    for sample in ["Sale Invoice SI-1001", "Customer: Al-Noor Textiles", "Date: 2026-11-28", "Bedsheet set x 4      12,500.00", "Total Amount: 12,500.00"] {
-        lines = lines.push(line(sample.to_string()));
-    }
-    if !d.footer.trim().is_empty() {
-        lines = lines.push(line(d.footer.clone()).font(fonts::MEDIUM));
-    }
-    let sheet = container(lines)
-        .padding(iced::Padding { top, right, bottom, left })
-        .width(Length::Fixed(spacing::grown(PREVIEW_WIDTH)))
-        .height(Length::Fixed(ph * scale))
-        .clip(true)
-        .style(move |_: &iced::Theme| container::Style {
-            background: Some(iced::Background::Color(theme.surface())),
-            border: crate::frontend::components::borders::card(theme, crate::frontend::components::states::RADIUS_MD),
-            ..Default::default()
-        });
-    card_blocks::card(theme, "Preview", "Shows the page at its real proportions.", container(sheet).center_x(Length::Fill).into())
-}
-
 pub fn view(state: &State, theme: Theme) -> Element<'_, Message> {
     let body: Element<'_, Message> = match state.tab {
         2 => compliance_view(state, theme),
         t if group_of(t).is_some() => settings_form(state, group_of(t).unwrap_or(0), theme),
-        3 if state.tpl_sub == 1 => return templates_page(state, theme, designer(state, theme)),
-        3 | 4 => {
+        3 => return templates_view::view(&state.templates, theme).map(Message::Templates),
+        4 => {
             let list = master_list_view::view_embedded(&state.list, theme).map(Message::List);
-            if state.tab == 3 {
-                return templates_page(state, theme, list);
-            }
-            if state.tab == 4 {
-                let preview = state
-                    .list
-                    .records
-                    .first()
-                    .map(|r| email_preview(r.values.get(1).map_or("", String::as_str), r.values.get(2).map_or("", String::as_str)));
-                let card: Element<'_, Message> = match preview {
-                    Some((subject, body)) => card_blocks::card(
-                        theme,
-                        "Preview",
-                        "With sample values",
-                        column![
-                            text(subject).size(typography::label()).font(fonts::MEDIUM),
-                            labels::muted(theme, body, typography::label()),
-                        ]
+            let preview = state
+                .list
+                .records
+                .first()
+                .map(|r| email_preview(r.values.get(1).map_or("", String::as_str), r.values.get(2).map_or("", String::as_str)));
+            let card: Element<'_, Message> = match preview {
+                Some((subject, body)) => card_blocks::card(
+                    theme,
+                    "Preview",
+                    "With sample values",
+                    column![text(subject).size(typography::label()).font(fonts::MEDIUM), labels::muted(theme, body, typography::label()),]
                         .spacing(spacing::SPACE_6)
                         .into(),
-                    ),
-                    None => labels::muted(theme, "Add a template to see its preview.", typography::label()).into(),
-                };
-                return column![list, container(card).padding(gutter())].spacing(spacing::SPACE_12).into();
-            }
-            return list;
+                ),
+                None => labels::muted(theme, "Add a template to see its preview.", typography::label()).into(),
+            };
+            return column![list, container(card).padding(gutter())].spacing(spacing::SPACE_12).into();
         }
         5 => config_lists(state, theme),
         7 => change_view(state, theme),
@@ -1195,7 +938,7 @@ mod tests {
     fn a_template_dialog_and_a_long_log_build_and_page() {
         let ctx = ctx();
         let mut state = load(&ctx, 3);
-        update(&mut state, Message::List(master_list_view::Message::Add), &ctx);
+        update(&mut state, Message::Templates(templates_view::Message::NewTemplate), &ctx);
         for theme in [Theme::Light, Theme::Dark] {
             assert!(overlay(&state, theme).is_some());
             let _: Element<'_, Message> = view(&state, theme);
@@ -1323,40 +1066,5 @@ mod tests {
         update(&mut state, Message::ChangeType("Customer".into()), &ctx);
         build_all(&state);
         assert_eq!(state.log.iter().filter(|r| security::record_type(&r.entity) == state.change_type).count(), 1);
-    }
-
-    #[test]
-    fn the_print_designer_saves_page_setup_and_refuses_bad_values() {
-        let ctx = ctx();
-        let repo = MasterListRepository::new(ctx.db.clone());
-        let mut record = crate::backend::master_lists::MasterRecord::new(1, ListKind::PrintTemplates);
-        record.name = "Standard invoice".into();
-        record.values[0] = "Invoice".into();
-        record.values[6] = "A4".into();
-        record.values[7] = "Portrait".into();
-        let saved = repo.save(&record).unwrap();
-        let mut state = load(&ctx, 3);
-        update(&mut state, Message::TemplateSub(1), &ctx);
-        assert_eq!(state.tpl_draft.as_ref().unwrap().name, "Standard invoice");
-        build_all(&state);
-        update(&mut state, Message::TemplateField(0, "Letter".into()), &ctx);
-        update(&mut state, Message::TemplateField(1, "Landscape".into()), &ctx);
-        update(&mut state, Message::TemplateField(2, "99".into()), &ctx);
-        update(&mut state, Message::SaveTemplate, &ctx);
-        assert!(state.tpl_errors.iter().any(|e| e.contains("Top margin")), "{:?}", state.tpl_errors);
-        build_all(&state);
-        update(&mut state, Message::TemplateField(2, "10".into()), &ctx);
-        update(&mut state, Message::TemplateField(7, "3".into()), &ctx);
-        update(&mut state, Message::SaveTemplate, &ctx);
-        assert!(state.tpl_errors.is_empty(), "{:?}", state.tpl_errors);
-        let after = repo.list(1, ListKind::PrintTemplates).unwrap();
-        assert_eq!((after[0].values[6].as_str(), after[0].values[7].as_str()), ("Letter", "Landscape"));
-        let setup = document_print::page_setup(&ctx.db, saved.id.unwrap());
-        assert_eq!((setup.margins_mm[0], setup.copies), (10.0, 3));
-        update(&mut state, Message::TemplateField(6, "50".into()), &ctx);
-        update(&mut state, Message::DiscardTemplate, &ctx);
-        assert_eq!(state.tpl_draft.as_ref().unwrap().font_size, "9");
-        update(&mut state, Message::TemplateSub(0), &ctx);
-        build_all(&state);
     }
 }

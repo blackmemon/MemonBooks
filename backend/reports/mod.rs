@@ -21,5 +21,6 @@ pub mod purchases;
 pub mod retained_earnings;
 pub mod sales;
 pub mod tax;
+pub mod template_design;
 pub mod trial_balance;
 pub mod vat_summary;

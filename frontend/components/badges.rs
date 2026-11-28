@@ -46,6 +46,18 @@ pub fn status_pill_sm<'a, M: 'a>(
     .into()
 }
 
+/// `.bd.sm.pro`: the small solid `--pri` pill (the tree's "Current" tag).
+pub fn primary_pill_sm<'a, M: 'a>(theme: Theme, label: impl IntoFragment<'a>) -> Element<'a, M> {
+    container(text(label).size(typography::filter_count()).font(fonts::MEDIUM).color(theme.accent_front()))
+        .padding([spacing::SPACE_3, spacing::SPACE_6])
+        .style(move |_: &IcedTheme| container::Style {
+            background: Some(Background::Color(theme.primary())),
+            border: Border { radius: states::RADIUS_SM.into(), ..Border::default() },
+            ..container::Style::default()
+        })
+        .into()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BadgeTone {
     Positive,

@@ -7,7 +7,7 @@ license = "UNLICENSED"
 publish = false
 
 [dependencies]
-iced = { version = "0.13", features = ["lazy", "canvas", "svg"] }
+iced = { version = "0.13", features = ["lazy", "canvas", "svg", "advanced"] }
 rust_decimal = "1"
 rust_decimal_macros = "1"
 thiserror = "2"

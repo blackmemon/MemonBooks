@@ -45,5 +45,7 @@ pub fn all_migrations() -> Vec<database::database::Migration> {
     migrations.extend_from_slice(backend::organization::company_profiles::MIGRATIONS);
     migrations.extend_from_slice(backend::audit::security::MIGRATIONS);
     migrations.extend_from_slice(backend::reports::document_print::SETUP_MIGRATIONS);
+    migrations.extend_from_slice(backend::settings::numbering::MIGRATIONS);
+    migrations.extend_from_slice(backend::reports::template_design::MIGRATIONS);
     migrations
 }

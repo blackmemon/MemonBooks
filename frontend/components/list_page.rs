@@ -8,6 +8,7 @@ use iced::widget::{button, column, container, pick_list, row, scrollable, stack,
 use iced::{Alignment, Background, Element, Length, Theme as IcedTheme};
 
 use crate::frontend::components::colors::Theme;
+use crate::frontend::components::flow_row::flow_row;
 use crate::frontend::components::{
     button as button_style, dropdown, fonts, icons, inputs, panels, spacing, states, tabs, typography,
 };
@@ -200,18 +201,16 @@ pub fn bar_ext<'a, M: Clone + 'a>(config: Bar<'a, M>, extras: Extras<'a, M>) -> 
     let first: Element<'a, M> = if is_narrow() {
         // `.abar` wraps: the segments, the search box and the buttons flow
         // onto as many lines as the window needs.
-        row![segments, search_box]
-            .push_maybe(after_search)
-            .extend(leading_tools)
-            .push(tool_button(theme, "Reset All", on_reset))
-            .push_maybe(columns_button.then(|| tool_button(theme, "Columns", on_columns)))
-            .push(tool_button(theme, export_label, on_export))
-            .extend(tail)
-            .push_maybe(add)
-            .spacing(spacing::SPACE_8)
-            .align_y(Alignment::Center)
-            .wrap()
-            .into()
+        let mut items: Vec<Element<'a, M>> = vec![segments, search_box.into()];
+        items.extend(after_search);
+        let push_from = items.len();
+        items.extend(leading_tools);
+        items.push(tool_button(theme, "Reset All", on_reset));
+        items.extend(columns_button.then(|| tool_button(theme, "Columns", on_columns)));
+        items.push(tool_button(theme, export_label, on_export));
+        items.extend(tail);
+        items.extend(add.map(Element::from));
+        flow_row(items, push_from, spacing::SPACE_8)
     } else {
         row![segments, search_box]
             .push_maybe(after_search)
@@ -318,7 +317,7 @@ pub fn footer<'a, M: Clone + 'a>(config: Footer<'a, M>) -> Element<'a, M> {
 /// (`flex-wrap: wrap`).
 fn footer_row<'a, M: 'a>(range: iced::widget::Text<'a>, pager: iced::widget::Row<'a, M>) -> Element<'a, M> {
     if is_narrow() {
-        return row![range, pager].spacing(spacing::SPACE_12).align_y(Alignment::Center).wrap().into();
+        return flow_row(vec![range.into(), pager.into()], 1, spacing::SPACE_12);
     }
     row![range, Space::with_width(Length::Fill), pager].align_y(Alignment::Center).into()
 }

@@ -18,7 +18,7 @@ use crate::frontend::components::colors::Theme;
 use crate::frontend::components::data_table::{self, Cell, ColumnDef, Row};
 use crate::frontend::components::dialogs;
 use crate::frontend::components::record_drawer::{Field, FieldKind};
-use crate::frontend::components::{button as button_style, list_page, spacing, typography};
+use crate::frontend::components::{button as button_style, fonts, list_page, spacing, typography};
 use crate::frontend::views::Ctx;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -63,10 +63,41 @@ pub struct State {
     guide_open: bool,
     message: Option<String>,
     error: Option<String>,
+    /// Ticked rows, by user id.
+    selected: std::collections::HashSet<i64>,
+    columns_open: bool,
+    column_visible: Vec<bool>,
+}
+
+/// The columns the Columns panel lists, in table order.
+const COLUMN_LABELS: [&str; 7] = ["Name", "Username", "Role", "Status", "Multi-factor", "Last sign-in", "Password reset"];
+
+/// The artifact hides the last-sign-in column until it is switched on
+/// (`hid:1`).
+fn default_visible() -> Vec<bool> {
+    vec![true, true, true, true, true, false, true]
+}
+
+impl State {
+    fn visible(&self) -> Vec<bool> {
+        if self.column_visible.len() == COLUMN_LABELS.len() {
+            self.column_visible.clone()
+        } else {
+            default_visible()
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    RowSelected(i64, bool),
+    SelectAllRows(Vec<i64>, bool),
+    ToggleColumns,
+    ColumnToggled(usize),
+    SelectAllColumns,
+    DeselectAllColumns,
+    ResetColumns,
+    BulkSetActive(bool),
     UsernameChanged(String),
     DisplayNameChanged(String),
     RoleSelected(RoleChoice),
@@ -272,6 +303,62 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx, acting_user: &User
             state.role_input = state.role_choices.iter().find(|c| c.label == label).cloned();
         }
         Message::EditStatusLabel(label) => state.edit_is_active = label == "Active",
+        Message::RowSelected(id, on) => {
+            if on {
+                state.selected.insert(id);
+            } else {
+                state.selected.remove(&id);
+            }
+        }
+        Message::SelectAllRows(ids, on) => {
+            for id in ids {
+                if on {
+                    state.selected.insert(id);
+                } else {
+                    state.selected.remove(&id);
+                }
+            }
+        }
+        Message::ToggleColumns => state.columns_open = !state.columns_open,
+        Message::ColumnToggled(i) => {
+            let mut visible = state.visible();
+            if let Some(v) = visible.get_mut(i) {
+                *v = !*v;
+            }
+            state.column_visible = visible;
+        }
+        Message::SelectAllColumns => state.column_visible = vec![true; COLUMN_LABELS.len()],
+        Message::DeselectAllColumns => state.column_visible = vec![false; COLUMN_LABELS.len()],
+        Message::ResetColumns => state.column_visible = default_visible(),
+        Message::BulkSetActive(active) => {
+            state.message = None;
+            state.error = None;
+            let service = AuthService::new(ctx.db.clone());
+            let mut changed = 0;
+            for id in state.selected.clone() {
+                let Some(existing) = state.users.iter().find(|u| u.id == Some(id)).cloned() else { continue };
+                if existing.is_active == active {
+                    continue;
+                }
+                let updated = User { is_active: active, ..existing };
+                match service.update_user(acting_user, &updated) {
+                    Ok(()) => {
+                        if let Some(slot) = state.users.iter_mut().find(|u| u.id == Some(id)) {
+                            *slot = updated;
+                        }
+                        changed += 1;
+                    }
+                    Err(err) => {
+                        state.error = Some(err.to_string());
+                        break;
+                    }
+                }
+            }
+            if state.error.is_none() {
+                state.message = Some(format!("{changed} user(s) {}", if active { "activated" } else { "deactivated" }));
+                state.selected.clear();
+            }
+        }
         Message::FiltersClicked | Message::SortClicked | Message::Noop => {}
     }
 }
@@ -294,11 +381,11 @@ pub fn view(state: &State, theme: Theme) -> Element<'_, Message> {
             search_placeholder: "Search users & roles...",
             on_search: Box::new(Message::SearchChanged),
             on_reset: Message::ResetAll,
-            on_columns: Message::ResetAll,
+            on_columns: Message::ToggleColumns,
             on_export: Message::ToggleGuide,
             add_label: "Add User",
             on_add: Message::AddUser,
-            columns_button: false,
+            columns_button: true,
             after_search: None,
             leading_tools: Vec::new(),
         },
@@ -359,16 +446,18 @@ pub fn view(state: &State, theme: Theme) -> Element<'_, Message> {
         })
         .collect();
     let ids: Vec<i64> = filtered.iter().map(|u| u.id.unwrap_or_default()).collect();
-    let open_ids = ids.clone();
+    let flags: Vec<bool> = ids.iter().map(|id| state.selected.contains(id)).collect();
+    let (open_ids, row_ids, select_ids) = (ids.clone(), ids.clone(), ids.clone());
     let total = ids.len();
+    let visible_columns = state.visible();
     let table: Element<'_, Message> = data_table::view_flat(
         theme,
         columns,
-        &[true; 7],
+        &visible_columns,
         rows,
-        None,
-        |_, _| Message::Noop,
-        |_| Message::Noop,
+        Some(flags),
+        move |i, on| Message::RowSelected(row_ids[i], on),
+        move |on| Message::SelectAllRows(select_ids.clone(), on),
         move |i| Message::EditRow(open_ids[i]),
         move |i| Message::EditRow(ids[i]),
     );
@@ -385,7 +474,33 @@ pub fn view(state: &State, theme: Theme) -> Element<'_, Message> {
         on_next: Message::Noop,
         on_page_size: Box::new(|_| Message::Noop),
     });
-    let mut content = column![bar, list_page::card(theme, table, footer)].spacing(spacing::SPACE_16);
+    let mut content = column![bar].spacing(spacing::SPACE_16);
+    if !state.selected.is_empty() {
+        let bulk = |label: &'static str| {
+            iced::widget::button(text(label).size(typography::label()).font(fonts::MEDIUM)).padding([spacing::SPACE_8, spacing::SPACE_14])
+        };
+        content = content.push(
+            iced::widget::row![
+                text(format!("{} selected", state.selected.len())).size(typography::label()).color(theme.neutral_front()),
+                bulk("Deactivate Selected").style(button_style::neutral(theme)).on_press(Message::BulkSetActive(false)),
+                bulk("Activate Selected").style(button_style::neutral(theme)).on_press(Message::BulkSetActive(true)),
+            ]
+            .spacing(spacing::SPACE_12)
+            .align_y(iced::Alignment::Center),
+        );
+    }
+    if state.columns_open {
+        content = content.push(data_table::columns_panel(
+            theme,
+            &COLUMN_LABELS,
+            &visible_columns,
+            Message::ColumnToggled,
+            Message::SelectAllColumns,
+            Message::DeselectAllColumns,
+            Message::ResetColumns,
+        ));
+    }
+    content = content.push(list_page::card(theme, table, footer));
     if let Some(error) = &state.error {
         if !state.creating && state.editing_id.is_none() {
             content = content.push(text(error.clone()).size(typography::label()).color(theme.negative_front()));

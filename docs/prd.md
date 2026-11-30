@@ -56,7 +56,7 @@ Typical real-world users (accountant, shop manager, cashier, HR officer) are inf
 * Decimal money (`rust_decimal`).
 * Targets in the spec: Linux Flatpak, Microsoft Store (MSIX), macOS App Store. Only manifests exist ([architecture.md](architecture.md#11-binaries-and-packaging)).
 * Geist and Lucide are the bundled fonts, so Urdu/Arabic text and the rupee glyph are unsupported for now ([design.md](design.md#11-known-limitations)).
-* The folder structure is frozen (`PROJECT_SPEC.md` §2).
+* The source layout is recorded in `PROJECT_SPEC.md` §2 and changes with the code.
 
 ## 5. Feature inventory and status
 
@@ -174,7 +174,7 @@ Acceptance rules that every posting workflow shares:
 | Accessibility | Contrast measured; no keyboard model or screen-reader support | Partial ([design.md](design.md#9-accessibility)) |
 | Security | Argon2 passwords; see gaps | Partial ([security.md](security.md)) |
 | Data safety | Backup procedure | Manual only |
-| Maintainability | Frozen layout, enforced style rules, ~900 tests | Implemented |
+| Maintainability | Documented layout, enforced style rules, ~900 tests | Implemented |
 
 ## 8. Success criteria
 

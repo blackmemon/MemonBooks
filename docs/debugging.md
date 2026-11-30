@@ -152,7 +152,7 @@ XDG_DATA_HOME=/tmp/mbdata cargo run --bin seed_demo_data
 XDG_DATA_HOME=/tmp/mbdata MB_SHOT=/tmp/app MB_JOBS=/tmp/app-jobs.txt cargo run --features screenshot --bin memonbooks
 ```
 
-Jobs are `name|dark or light|layout|WxH|collapsed 0/1|navigation label[|script...]`, where a script is `setup:N`, `settings:N`, `hrg:GROUP:PAGE`, `report:GROUP:REPORT`, `whtab:N`, `palette`, `notif`, `user` or `mobilenav`. The app opens a window, visits each job and writes `<name>.png`, then exits. Progress and remaining differences are tracked in [redesign-progress.md](redesign-progress.md).
+Jobs are `name|dark or light|layout|WxH|collapsed 0/1|navigation label[|script...]`. A script is one of (see `script()` in `src/shot.rs`): `co:N` (work in company N; the seed's demo company is 1), `setup:N`, `setupx:open|edit|add|preview|columns`, `settings:N`, `hrg:GROUP:PAGE`, `hrx:att|attadd|nfsave|nfdept`, `report:GROUP:REPORT`, `whtab:N`, `wh:open|edit|preview|rack|expand|seg:N`, `lst:open|edit|add|preview|pick` (Stores, Units, Categories), `itm:open|tab|edit|add|preview|cols`, `doc:open|tab|edit|new|datepick|preview|ptab|tpl|entries|savetpl|cols|emp|profile|incr:...` (documents), `cust:`, `vend:`, `bank:`, `coa:` (`open|edit|preview`, customers also `tab|ptab:N|add`), `comp:open|edit|add`, `usr:add|guide`, `dashentry`, `asearch`, `possettings`, `admin`, `disc`, `syssave`, `confirm` (delete question), `dlg:logout|unpost|reverse` (confirmation dialogs), `toast:TEXT` (show a toast), `palette`, `notif`, `user`, `mobilenav`. The app opens a window, visits each job and writes `<name>.png`, then exits. Progress and remaining differences are tracked in [redesign-progress.md](redesign-progress.md).
 
 ## 8. Accounting problems
 

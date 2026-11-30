@@ -13,3 +13,10 @@ frontend/uploads/*
 *.swp
 .DS_Store
 Thumbs.db
+
+# secrets and personal files that were once committed by mistake: never track
+Apis.txt
+id_*
+*.pub
+# root-level non-ASCII named SSH key pair
+/[^A-Za-z0-9._-]*

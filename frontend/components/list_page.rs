@@ -49,6 +49,9 @@ fn search_width_for(window: f32) -> f32 {
     (window - TOOLBAR_OTHERS).clamp(spacing::SEARCH_WIDTH * 0.62, full)
 }
 
+/// The search box of a document list (`Search quotations...`).
+const DOCUMENT_SEARCH_WIDTH: f32 = 180.0;
+
 /// Under this window width the toolbar wraps (`.abar`).
 const NARROW_BELOW: f32 = 1180.0;
 
@@ -112,7 +115,8 @@ pub fn tool_button<'a, M: Clone + 'a>(theme: Theme, label: &'a str, on_press: M)
             .font(fonts::MEDIUM)
             .wrapping(Wrapping::None),
     )
-    .padding([spacing::SPACE_8, spacing::SPACE_10])
+        // `.btn`: 10 px padding plus the 1 px border, which iced draws inside.
+    .padding([spacing::SPACE_8, spacing::SPACE_10 + 1.0])
     .style(button_style::outlined(theme, false))
     .on_press(on_press)
     .into()
@@ -143,7 +147,19 @@ pub fn bar<'a, M: Clone + 'a>(config: Bar<'a, M>) -> Element<'a, M> {
 
 /// [`bar`] with the extras of [`Extras`].
 pub fn bar_ext<'a, M: Clone + 'a>(config: Bar<'a, M>, extras: Extras<'a, M>) -> Element<'a, M> {
+    build_bar(config, extras, false)
+}
+
+/// [`bar_ext`] with the primary button before Export (the HR lists' order:
+/// Reset All, Columns, Add, Export CSV).
+pub fn bar_add_first<'a, M: Clone + 'a>(config: Bar<'a, M>, extras: Extras<'a, M>) -> Element<'a, M> {
+    build_bar(config, extras, true)
+}
+
+fn build_bar<'a, M: Clone + 'a>(config: Bar<'a, M>, extras: Extras<'a, M>, add_first: bool) -> Element<'a, M> {
     let Extras { export_label, second_row, add_in_second_row } = extras;
+    // The document lists (they have a second line of buttons) search in a 180 px box.
+    let box_width = if second_row.is_empty() { search_width() } else { search_width().min(DOCUMENT_SEARCH_WIDTH) };
     let Bar {
         theme,
         tabs: items,
@@ -180,7 +196,7 @@ pub fn bar_ext<'a, M: Clone + 'a>(config: Bar<'a, M>, extras: Extras<'a, M>) -> 
         )
         .padding([spacing::SPACE_8, spacing::SPACE_12]),
     ]
-    .width(Length::Fixed(search_width()))
+    .width(Length::Fixed(box_width))
     .height(Length::Fixed(toolbar_height()));
     let add = button(
         row![
@@ -199,17 +215,26 @@ pub fn bar_ext<'a, M: Clone + 'a>(config: Bar<'a, M>, extras: Extras<'a, M>) -> 
     // `.abar` wraps: the segments, the search box and the buttons flow onto
     // as many lines as the width needs, the buttons pushed to the right.
     let _ = add_in_second_row;
-    let segments = tabs::segmented(theme, &items, active_tab, on_tab);
-    let mut flow: Vec<Element<'a, M>> = vec![segments, search_box.into()];
+    let mut flow: Vec<Element<'a, M>> = Vec::new();
+    if !items.is_empty() {
+        flow.push(tabs::segmented(theme, &items, active_tab, on_tab));
+    }
+    flow.push(search_box.into());
     flow.extend(after_search);
     let push_from = flow.len();
     flow.extend(leading_tools);
     flow.push(tool_button(theme, "Reset All", on_reset));
     flow.extend(columns_button.then(|| tool_button(theme, "Columns", on_columns)));
-    flow.push(tool_button(theme, export_label, on_export));
-    flow.extend(second_row);
-    flow.push(add.into());
-    flow_row(flow, push_from, spacing::SPACE_8)
+    if add_first {
+        flow.extend(second_row);
+        flow.push(add.into());
+        flow.push(tool_button(theme, export_label, on_export));
+    } else {
+        flow.push(tool_button(theme, export_label, on_export));
+        flow.extend(second_row);
+        flow.push(add.into());
+    }
+    flow_row(flow, push_from, spacing::SPACE_10)
 }
 
 /// The footer's state: which rows are on show and the paging messages.

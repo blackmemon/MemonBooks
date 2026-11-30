@@ -79,7 +79,7 @@ Lines of Rust (approximate, `wc -l`): the largest files are the Maintain views (
 
 Module groups ([architecture.md](architecture.md#3-source-layout)): `backend/` (domain, services, repositories), `database/`, `configs/`, `frontend/components` (≈ 50 files), `frontend/views`, `tests/`.
 
-Stubs (empty or single-line files) are intentional placeholders from the frozen scaffold: `services/api.rs`, `commands.rs`, `transaction_service.rs`, `core/telemetry.rs`, `audit/activity_logs.rs`, `audit/change_history.rs`, `settings/*`, `frontend/i18n/*`. The unused `frontend/components` stubs and old views were removed in the Part 3 cleanup.
+Stubs (empty or single-line files) are intentional placeholders from the original scaffold: `services/api.rs`, `commands.rs`, `transaction_service.rs`, `core/telemetry.rs`, `audit/activity_logs.rs`, `audit/change_history.rs`, `settings/*` (except `numbering.rs`), `frontend/i18n/*`. The unused `frontend/components` stubs and old views were removed in the Part 3 cleanup.
 
 ## 5. Recently completed work
 
@@ -121,7 +121,7 @@ Ordered by value; see the *Partial*/*Planned* rows in [prd.md](prd.md#5-feature-
 | Two parallel data models for invoices/bills/documents (typed tables vs `workflow_*`) | migrations 1000/1001 vs 2000 |
 | Large view files (2–3 k lines) | `vendors_view.rs`, `bank_of_accounts_view.rs`, `warehouse_view.rs` |
 | `cargo run` needs `--bin memonbooks` (no `default-run`) | `Cargo.toml` |
-| `PROJECT_SPEC.md` still says "MemomBooks" and `frontend/styles/` | spec is frozen; code uses `MemonBooks` and `frontend/components/` |
+| (fixed 2026-11-28) `PROJECT_SPEC.md` said "MemomBooks" and `frontend/styles/` | the spec now says `MemonBooks`, `frontend/components/` and lists the real tree |
 | Non-project files committed in the repo root | images, `Apis.txt`, key-like files ([security.md](security.md#9-secrets-logs-and-local-data)) |
 | A few `#[allow(..)]` remain in the code (for example `clippy::too_many_arguments`, `module_inception`) | `purchase_service.rs`, `sales_service.rs`, `database/mod.rs` |
 | No secondary indexes | [database.md](database.md#7-indexes-and-constraints-summary) |
@@ -130,7 +130,7 @@ Ordered by value; see the *Partial*/*Planned* rows in [prd.md](prd.md#5-feature-
 
 | File | Note |
 |------|------|
-| `PROJECT_SPEC.md` | frozen specification (v1.0); source of the development order |
+| `PROJECT_SPEC.md` | architecture rules, source layout (kept in step with the code) and the development order |
 | `Project_Structure.txt` | structure listing, not updated here |
 | `docs/Complete_Project_User_Guide.{md,pdf,docx}` | describes the **earlier Python/PyQt6 application** whose features are being rebuilt |
 | `docs/RUST_IMPLEMENTATION.md` | point-in-time requirement checklist from an earlier review (780 tests at that time); parts are outdated and carry a notice at the top |
@@ -140,7 +140,7 @@ Ordered by value; see the *Partial*/*Planned* rows in [prd.md](prd.md#5-feature-
 ## 9. Open questions
 
 1. Is there a target date or version number for a first release (no tags exist)?
-2. Should `PROJECT_SPEC.md` be amended (name spelling, `frontend/components/` instead of `frontend/styles/`)? It is marked frozen, so the owner must decide.
+2. (Done 2026-11-28) `PROJECT_SPEC.md` was amended: name spelling, `frontend/components/` and the current tree.
 3. Which of the remaining-work items are in scope for the next milestone?
 4. Is `docs/RUST_IMPLEMENTATION.md` to be regenerated from the current code?
 5. Who owns release engineering (signing certificates, store accounts)?

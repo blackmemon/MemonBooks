@@ -120,7 +120,7 @@ Colours are `Theme` methods in `frontend/components/colors.rs` (enum `Theme { Li
 | `--sba` | `#161616` | `#EFF2F4` | `sidebar_hover`, `sidebar_active` |
 | `--sbb` | `#242424` | `#E2E6E8` | `sidebar_divider` |
 | `--sbt` / `--sbm` / `--sbi` | `#DBDFE1` / `#7D878C` / `#9AA4A9` | `#1B2327` / `#6A757A` / `#6A757A` | `sidebar_text` / `sidebar_muted` / `sidebar_icon` |
-| `--scrim` | black 60 % | black 40 % | `scrim` |
+| `--scrim` | black 60 % (drawn at 86 %) | black 40 % (drawn at 68 %) | `scrim` (iced blends in linear light, so the alpha is raised to match the artifact) |
 
 Status pills are solid (`.bd`): fill = status colour, label = its `--on-*`. Soft variants (icon boxes, timeline dots, coloured text) use the status colour at 18 % with the colour itself as ink (`badges::tone_colors`).
 

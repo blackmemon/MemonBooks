@@ -28,6 +28,12 @@ pub struct Setting {
     pub number: bool,
 }
 
+/// The artifact's currency choices for the Business settings.
+pub const CURRENCIES: &[&str] = &["PKR", "USD", "AED", "GBP"];
+pub const MONTHS: &[&str] = &[
+    "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December",
+];
+
 pub const PAYROLL_AUTO_POST: &str = "payroll_auto_post";
 
 /// Every setting, grouped for the Settings tabs.
@@ -35,8 +41,10 @@ pub const SETTINGS: &[(&str, &[Setting])] = &[
     (
         "Business",
         &[
-            Setting { key: "fiscal_year_start", label: "Fiscal year start", default: "01-01", choices: &[], number: false },
-            Setting { key: "date_format", label: "Date format", default: "YYYY-MM-DD", choices: &["YYYY-MM-DD", "DD/MM/YYYY"], number: false },
+            Setting { key: "business_name", label: "Business name *", default: "", choices: &[], number: false },
+            Setting { key: "currency", label: "Currency", default: "", choices: CURRENCIES, number: false },
+            Setting { key: "fiscal_year_start", label: "Fiscal year starts in", default: "January", choices: MONTHS, number: false },
+            Setting { key: "date_format", label: "Date format", default: "DD/MM/YYYY", choices: &["DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD"], number: false },
             Setting { key: "default_tax_rate", label: "Default tax rate %", default: "18", choices: &[], number: true },
             Setting { key: "notification_emails", label: "Notification emails", default: "", choices: &[], number: false },
             Setting { key: PAYROLL_AUTO_POST, label: "Post payroll to accounts automatically", default: "No", choices: &["Yes", "No"], number: false },
@@ -66,6 +74,7 @@ pub fn problem(key: &str, value: &str) -> Option<String> {
     let value = value.trim();
     let number = value.parse::<f64>().ok();
     match key {
+        "business_name" if value.is_empty() => Some("Enter the business name.".into()),
         "failed_signin_limit" if !number.is_some_and(|n| (3.0..=20.0).contains(&n)) => {
             Some("Lock after failed sign-ins must be between 3 and 20.".into())
         }

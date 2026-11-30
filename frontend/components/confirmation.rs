@@ -8,12 +8,14 @@ use iced::{Element, Length};
 
 use crate::frontend::components::colors::Theme;
 use crate::frontend::components::topbar::{popover, scrim};
-use crate::frontend::components::{button as button_style, fonts, labels, spacing, states, typography};
+use crate::frontend::components::{button as button_style, fonts, spacing, states, typography};
 
-/// Width of the dialog (`.dlg`, 520 at most; 420 reads better for a question).
-const DIALOG_WIDTH: f32 = 420.0;
+/// `.dlg`: at most 520 px wide and the full width less the gutters on a phone.
+pub const DIALOG_WIDTH: f32 = 520.0;
 
 /// A confirmation: `destructive` paints the confirm button as `.btn.des`.
+/// Laid out as the artifact's `.dlg`: `.dlh` title (20 px around, none below),
+/// `.dlb` text (16 / 20 and a 12 px margin), `.dlf` buttons (12 above, 20 under and at the sides).
 pub fn dialog<'a, M: Clone + 'a>(
     theme: Theme,
     title: &'a str,
@@ -31,24 +33,36 @@ pub fn dialog<'a, M: Clone + 'a>(
         confirm.style(button_style::primary(theme))
     }
     .on_press(on_confirm);
-    let card = container(
-        column![
-            text(title).size(typography::subtitle()).font(fonts::SEMIBOLD),
-            labels::muted(theme, message, typography::label()),
+    let side = spacing::SPACE_20;
+    // The artifact's text is 1.5 lines high (18 px title = 27, 14 px text = 21).
+    let line = text::LineHeight::Relative(1.5);
+    let card = container(column![
+        container(text(title).size(typography::subtitle()).font(fonts::SEMIBOLD).line_height(line))
+            .padding(iced::Padding { top: side, right: side, bottom: 0.0, left: side }),
+        // `.dlb` 16 / 20 with the text's 12 px margin underneath.
+        container(text(message).size(typography::label()).line_height(line).color(theme.text_primary()))
+            .padding(iced::Padding {
+                top: spacing::SPACE_16,
+                right: side,
+                bottom: spacing::SPACE_12 + spacing::SPACE_16,
+                left: side,
+            }),
+        // `.dlf`: 12 above, 20 below and at the sides.
+        container(
             row![
                 Space::with_width(Length::Fill),
-                button(text("Cancel").size(typography::label()))
+                button(text("Cancel").size(typography::label()).font(fonts::MEDIUM))
                     .padding([spacing::SPACE_8, spacing::SPACE_16])
                     .style(button_style::outlined(theme, false))
                     .on_press(on_cancel.clone()),
                 confirm,
             ]
             .spacing(spacing::SPACE_8),
-        ]
-        .spacing(spacing::SPACE_12),
-    )
-    .padding(spacing::SPACE_20)
-    .width(Length::Fixed(DIALOG_WIDTH))
+        )
+        .padding(iced::Padding { top: spacing::SPACE_12, right: side, bottom: side, left: side }),
+    ])
+    .width(Length::Fill)
+    .max_width(DIALOG_WIDTH)
     .style(popover(theme, states::RADIUS_LG, true));
     scrim(
         theme,

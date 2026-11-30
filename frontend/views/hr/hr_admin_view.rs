@@ -226,6 +226,7 @@ pub const DATE_NOTICE: usize = 2;
 pub const DATE_INCREMENT: usize = 3;
 pub const DATE_ATT_FROM: usize = 4;
 pub const DATE_ATT_TO: usize = 5;
+pub const DATE_MONTH: usize = 6;
 
 /// The Reports filter: a month (blank for all), a date range that replaces
 /// it, and a department.
@@ -800,6 +801,11 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx) {
                     state.rep_to = value;
                     rebuild_report(state, ctx);
                 }
+                DATE_MONTH => {
+                    state.month = date.map(|d| d.format("%Y-%m").to_string()).unwrap_or_default();
+                    rebuild_report(state, ctx);
+                    refresh_run(state, ctx);
+                }
                 DATE_NOTICE => state.nf.date = value,
                 DATE_INCREMENT => {
                     state.inc_date = value;
@@ -1064,6 +1070,7 @@ fn date_text(state: &State, which: usize) -> String {
         DATE_INCREMENT => state.inc_date.clone(),
         DATE_ATT_FROM => state.att_dlg.as_ref().map(|d| d.from.clone()).unwrap_or_default(),
         DATE_ATT_TO => state.att_dlg.as_ref().map(|d| d.to.clone()).unwrap_or_default(),
+        DATE_MONTH => format!("{}-01", state.month),
         _ => String::new(),
     }
 }
@@ -1430,7 +1437,7 @@ fn punch_table(state: &State, theme: Theme) -> Element<'_, Message> {
 fn payroll(state: &State, theme: Theme) -> Element<'_, Message> {
     let gutter = iced::Padding { top: 0.0, right: spacing::page_gutter(), bottom: 0.0, left: spacing::page_gutter() };
     let run = &state.run;
-    let month = hr_pages::input(theme, "YYYY-MM", &state.month, Message::Month);
+    let month = hr_pages::month_input(theme, state);
     let status = container(text(run.status.clone()).size(typography::form_input()).color(theme.text_primary()))
         .padding([spacing::SPACE_10, spacing::SPACE_12])
         .width(Length::Fill)

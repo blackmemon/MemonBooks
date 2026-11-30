@@ -74,17 +74,16 @@ pub fn segmented<'a, Message: Clone + 'a>(
             Some(n) => format!("{label} ({n})"),
             None => label.clone(),
         };
-        let mut content = text(caption)
+        // `.tabs button`: weight 500 on every segment, 12 px side padding.
+        let content = text(caption)
             .wrapping(iced::widget::text::Wrapping::None)
             .size(typography::small())
+            .font(fonts::MEDIUM)
             .color(text_color(theme, selected));
-        if selected {
-            content = content.font(fonts::MEDIUM);
-        }
         strip = strip.push(
             button(container(content).height(Length::Fill).align_y(iced::alignment::Vertical::Center))
                 .height(Length::Fixed(spacing::grown(SEGMENT_HEIGHT)))
-                .padding([0.0, spacing::SPACE_10])
+                .padding([0.0, spacing::SPACE_12])
                 .style(segment_button(theme, selected))
                 .on_press(on_select(index)),
         );

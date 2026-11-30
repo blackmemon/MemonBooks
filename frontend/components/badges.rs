@@ -63,6 +63,8 @@ pub enum BadgeTone {
     Positive,
     Negative,
     Warning,
+    /// `.bd.info`: the blue pill (Approved, Leave, Renewed).
+    Info,
     Neutral,
 }
 
@@ -73,6 +75,7 @@ pub fn solid_colors(theme: Theme, tone: BadgeTone) -> (Color, Color) {
         BadgeTone::Positive => (theme.positive_bg(), theme.positive_on()),
         BadgeTone::Negative => (theme.negative_bg(), theme.negative_on()),
         BadgeTone::Warning => (theme.warning_bg(), theme.warning_on()),
+        BadgeTone::Info => (theme.info_bg(), theme.info_on()),
         BadgeTone::Neutral => (theme.neutral_bg(), theme.neutral_font()),
     }
 }
@@ -84,6 +87,7 @@ pub fn tone_colors(theme: Theme, tone: BadgeTone) -> (Color, Color) {
         BadgeTone::Positive => theme.positive_front(),
         BadgeTone::Negative => theme.negative_front(),
         BadgeTone::Warning => theme.warning_front(),
+        BadgeTone::Info => theme.info_bg(),
         BadgeTone::Neutral => theme.neutral_front(),
     };
     let background = match tone {

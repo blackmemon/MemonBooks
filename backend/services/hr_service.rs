@@ -528,7 +528,8 @@ impl HrService {
         let days = hr_rules::validate_leave(from, to, &self.holidays(company), &ranges, paid, per_year, taken)?;
         set_field(record, "Days", days.to_string());
         if field(record, "Levels").is_empty() {
-            set_field(record, "Levels", "2");
+            let levels = crate::backend::services::hr_admin_store::HrAdminStore::new(self.db.clone()).config(company, "hr_levels", "2");
+            set_field(record, "Levels", if levels == "1" { "1" } else { "2" });
         }
         if record.id.is_none() || field(record, "Status").is_empty() {
             set_field(record, "Status", "Pending Manager");

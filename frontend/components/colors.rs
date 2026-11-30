@@ -192,9 +192,14 @@ impl Theme {
     }
 
     /// `--scrim`: the dimmed backdrop behind a dialog or drawer.
+    /// The dimmed layer behind dialogs and drawers. The artifact's `--scrim`
+    /// is black at 40 % (light) / 60 % (dark) blended in gamma space; iced
+    /// blends in linear light, where the same alpha dims far less (white text
+    /// stays at 150 of 226 instead of 90). The alphas here give the same
+    /// result as the artifact: 0.68 and 0.86 (measured on rendered pairs).
     pub fn scrim(&self) -> Color {
         Color {
-            a: self.pick_alpha(0.4, 0.6),
+            a: self.pick_alpha(0.68, 0.86),
             ..Color::BLACK
         }
     }

@@ -21,7 +21,7 @@ Related documents: [README](../README.md) · [PRD](prd.md) · [Design](design.md
 
 ## 1. Overview
 
-MemonBooks is a single-process, offline, native desktop application written in Rust. There is no server, no HTTP API and no network access: the UI, the business rules and the SQLite database all run inside one executable. The structure is frozen by `PROJECT_SPEC.md` (§2); the rule *"Iced View → Service → Repository → Database"* is its Architecture Rule (§3).
+MemonBooks is a single-process, offline, native desktop application written in Rust. There is no server, no HTTP API and no network access: the UI, the business rules and the SQLite database all run inside one executable. The source layout is recorded in `PROJECT_SPEC.md` (§2); the rule *"Iced View → Service → Repository → Database"* is its Architecture Rule (§3).
 
 ```mermaid
 flowchart TB
@@ -46,14 +46,14 @@ All versions are from `Cargo.toml`.
 | Concern | Crate / tool |
 |---------|--------------|
 | Language | Rust 2021, toolchain channel `stable` (`rust-toolchain.toml`) |
-| UI | `iced` 0.13 (feature `lazy`), wgpu renderer |
+| UI | `iced` 0.13 (features `lazy`, `canvas`, `svg`, `advanced`), wgpu renderer |
 | Database | `rusqlite` 0.32 (`bundled`, `chrono`) |
 | Money | `rust_decimal` 1, `rust_decimal_macros` 1 |
 | Errors / logging | `thiserror` 2, `log` 0.4, `simplelog` 0.12 |
 | Paths | `directories` 5 |
 | Passwords / 2FA | `argon2` 0.5, `totp-rs` 5, `rand` 0.8 |
 | Licence signing | `hmac` 0.12, `sha2` 0.10 |
-| Export | `rust_xlsxwriter` 0.79, `printpdf` 0.7, `png` 0.17 |
+| Export | `rust_xlsxwriter` 0.79, `printpdf` 0.7, `png` 0.17, `qrcode` 0.15 |
 | Import | `zip` 2.4 (deflate), `quick-xml` 0.41 (XLSX reading); CSV parser is hand-written |
 | Native file dialog | `rfd` 0.15 with the `gtk3` feature (blocking `FileDialog`) |
 | Theme detection | `dark-light` 1 |
@@ -69,6 +69,7 @@ MemonBooks/
 ├── src/
 │   ├── main.rs            composition root + iced application (App, Route, Message)
 │   ├── lib.rs             crate root: #[path] wiring + all_migrations()
+│   ├── shot.rs            screenshot mode (cargo feature `screenshot`)
 │   ├── demo_data.rs       DEMO- tagging helpers
 │   └── bin/               seed_demo_data, clear_demo_data, native_ui_check
 ├── backend/               business logic (no UI types)
@@ -79,7 +80,7 @@ MemonBooks/
 │   ├── repositories/      SQL + schema migrations
 │   ├── sales/ purchases/ inventory/ banking/ expenses/ fixed_assets/ tax/ hr/
 │   ├── parties/ organization/ currency/ pos/ reports/ settings/ notifications/
-│   ├── audit/ backup/ warehouse_layout/
+│   ├── audit/ backup/ warehouse_layout/ master_lists/ setup_lists/ (Business Setup, Stores/Units/Categories lists, app settings)
 ├── database/              database.rs (connection, runner), exports/ (csv, xlsx, pdf, import), migrations/
 ├── configs/               app.rs (paths), environment.rs, theme/font-scale preference files
 ├── frontend/
@@ -246,7 +247,7 @@ flowchart LR
 | Users, auth, settings | `core/`, `settings/` | `auth_service` | `user_repository` | `auth/*`, `settings/settings_view`, `system_settings_view`, `users_view` |
 | Backup | `backup/` | - | - | none yet |
 
-Empty or stub modules (single comment line or `// TODO`): `services/api.rs`, `services/commands.rs`, `services/transaction_service.rs`, `core/telemetry.rs`, `audit/activity_logs.rs`, `audit/change_history.rs`, all of `backend/settings/*` except `mod.rs`, `frontend/i18n/*`, (the old `frontend/components` stubs were removed).
+Empty or stub modules (single comment line or `// TODO`): `services/api.rs`, `services/commands.rs`, `services/transaction_service.rs`, `core/telemetry.rs`, `audit/activity_logs.rs`, `audit/change_history.rs`, the `backend/settings/*` files except `mod.rs` and `numbering.rs`, `frontend/i18n/*`, (the old `frontend/components` stubs were removed).
 
 ## 10. Cross-cutting concerns
 

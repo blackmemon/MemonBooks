@@ -139,15 +139,6 @@ impl Row {
     }
 }
 
-/// Under this window width a flat table scrolls sideways.
-const NARROW_WIDTH: f32 = 1180.0;
-/// Pixels per `FillPortion` unit when a flat table is narrow.
-const NARROW_UNIT: f32 = 44.0;
-/// The least pixels per portion a narrow table squeezes to before it scrolls.
-const FIT_UNIT: f32 = 30.0;
-const NARROW_FILL: f32 = 220.0;
-/// About how wide the portioned columns together are when narrow.
-const NARROW_TOTAL: f32 = 880.0;
 const PRIMARY_ACTION_WIDTH: f32 = 132.0;
 /// A flat table's trailing button (`rowBtns`: a small outlined "Edit").
 const FLAT_ACTION_WIDTH: f32 = 62.0;
@@ -336,6 +327,44 @@ fn flat_action_width(rows: &[Row]) -> f32 {
         .fold(FLAT_ACTION_WIDTH, f32::max)
 }
 
+/// A column never grows past this on its own: longer text wraps.
+const NATURAL_MAX: f32 = 360.0;
+
+/// Width one cell needs to show its value on one line.
+fn cell_natural_width(cell: &Cell) -> f32 {
+    let body = typography::label();
+    let small = typography::caption();
+    let chars = |t: &str| t.chars().count() as f32;
+    match cell {
+        Cell::Text(t) | Cell::Date(t) | Cell::Money { text: t, .. } => chars(t) * body * 0.6 + 4.0,
+        Cell::Strong(t) => chars(t) * body * 0.68 + 4.0,
+        Cell::Person { name, subtitle } => {
+            spacing::AVATAR_SIZE + spacing::SM + (chars(name) * body * 0.56).max(chars(subtitle) * small * 0.54)
+        }
+        Cell::Status { label, .. } => chars(label) * small * 0.6 + 2.0 * spacing::SPACE_8,
+        Cell::Progress { label, .. } => (chars(label) * small * 0.54).max(96.0),
+    }
+}
+
+/// Each column's natural width (0 for a hidden column): the widest of its
+/// header and cells, at least its own fixed width.
+fn natural_widths(columns: &[ColumnDef<'_>], visible_columns: &[bool], rows: &[Row]) -> Vec<f32> {
+    columns
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            if !visible_columns.get(i).copied().unwrap_or(true) {
+                return 0.0;
+            }
+            let arrow = if c.sort == SortDirection::None { 0.0 } else { typography::body() + spacing::SPACE_4 };
+            let header = c.label.chars().count() as f32 * typography::caption() * 0.6 + arrow;
+            let widest = rows.iter().filter_map(|r| r.cells.get(i)).map(cell_natural_width).fold(header, f32::max);
+            let fixed = if let Length::Fixed(w) = c.width { w } else { 0.0 };
+            widest.ceil().min(NATURAL_MAX).max(fixed).max(40.0)
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_with<'a, Message: Clone + 'a>(
     theme: Theme,
@@ -350,56 +379,42 @@ fn render_with<'a, Message: Clone + 'a>(
     flat: bool,
     on_extra: Option<ExtraAction<'a, Message>>,
 ) -> Element<'a, Message> {
-    // A flat list table keeps its columns' natural widths and scrolls
-    // sideways where the window is narrow (`.tw` is `overflow-x: auto`).
+    // A flat list table keeps its columns' natural widths (the widest value
+    // of each column, nothing wraps) and scrolls sideways when they do not
+    // fit the page, as the artifact's `.tw` (`overflow-x: auto`) does.
     let has_selection = selected.is_some();
     let flat_slot = flat && rows.iter().any(|r| r.primary_action_label.is_some());
     let slot_width = flat_action_width(&rows);
-    // Several row buttons make the table wider than the page: it keeps its natural widths and scrolls.
-    let narrow = flat && (crate::frontend::components::font_scale::window_width() < NARROW_WIDTH || slot_width > FLAT_ACTION_WIDTH);
-    let portions: f32 = columns
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| visible_columns.get(*i).copied().unwrap_or(true))
-        .map(|(_, c)| if let Length::FillPortion(n) = c.width { f32::from(n) } else { 0.0 })
-        .sum();
-    // Wide enough for the longest values: at least `NARROW_UNIT` pixels a
-    // portion, and about `NARROW_TOTAL` pixels for the portioned columns.
-    let mut unit = if portions > 0.0 { (NARROW_TOTAL / portions).max(NARROW_UNIT) } else { NARROW_UNIT };
-    // On a tablet or phone-sized window a table with few columns squeezes
-    // into the page instead of scrolling (the artifact's columns take their
-    // natural widths): use the width the page leaves, down to `FIT_UNIT`.
+    let is_shown = |i: usize| visible_columns.get(i).copied().unwrap_or(true);
+    let natural = natural_widths(&columns, visible_columns, &rows);
+    let shown_count = (0..columns.len()).filter(|&i| is_shown(i)).count();
+    let chrome = 2.0 * spacing::MD
+        + spacing::MD * shown_count.saturating_sub(1) as f32
+        + if has_selection { 24.0 + spacing::MD } else { 0.0 }
+        + if flat_slot { slot_width + spacing::MD } else { 0.0 };
     let window = crate::frontend::components::font_scale::window_width();
-    if narrow && portions > 0.0 && window < 1024.0 {
-        let visible_count = columns
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| visible_columns.get(*i).copied().unwrap_or(true))
-            .count();
-        let fixed: f32 = columns
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| visible_columns.get(*i).copied().unwrap_or(true))
-            .map(|(_, c)| if let Length::Fixed(w) = c.width { w } else { 0.0 })
-            .sum();
-        let overhead = 2.0 * spacing::MD
-            + spacing::MD * visible_count.saturating_sub(1) as f32
-            + if has_selection { 24.0 + spacing::MD } else { 0.0 }
-            + if flat_slot { slot_width + spacing::MD } else { 0.0 }
-            + fixed;
-        let fit = (window - 2.0 * spacing::page_gutter() - 2.0 - overhead) / portions;
-        if fit >= FIT_UNIT && fit < unit {
-            unit = fit;
-        }
-    }
+    let sidebar = if window < 1024.0 { 0.0 } else { spacing::SIDEBAR_WIDTH };
+    let available = window - sidebar - 2.0 * spacing::page_gutter() - 2.0;
+    let narrow = flat && chrome + natural.iter().sum::<f32>() > available;
     let columns: Vec<ColumnDef<'a>> = if narrow {
         columns
             .into_iter()
-            .map(|mut c| {
+            .enumerate()
+            .map(|(i, mut c)| {
+                c.width = Length::Fixed(natural[i]);
+                c
+            })
+            .collect()
+    } else if flat {
+        // Fits: the spare width is shared out in proportion to the natural
+        // widths, so no column is narrower than its longest value.
+        columns
+            .into_iter()
+            .enumerate()
+            .map(|(i, mut c)| {
                 c.width = match c.width {
-                    Length::FillPortion(n) => Length::Fixed(f32::from(n) * unit),
-                    Length::Fill => Length::Fixed(NARROW_FILL),
-                    other => other,
+                    Length::Fixed(_) => Length::Fixed(natural[i]),
+                    _ => Length::FillPortion(natural[i].max(1.0) as u16),
                 };
                 c
             })
@@ -407,21 +422,7 @@ fn render_with<'a, Message: Clone + 'a>(
     } else {
         columns
     };
-    let narrow_width = if narrow {
-        let visible: Vec<f32> = columns
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| visible_columns.get(*i).copied().unwrap_or(true))
-            .map(|(_, c)| if let Length::Fixed(w) = c.width { w } else { NARROW_FILL })
-            .collect();
-        2.0 * spacing::MD
-            + visible.iter().sum::<f32>()
-            + spacing::MD * visible.len().saturating_sub(1) as f32
-            + if has_selection { 24.0 + spacing::MD } else { 0.0 }
-            + if flat_slot { slot_width + spacing::MD } else { 0.0 }
-    } else {
-        0.0
-    };
+    let narrow_width = chrome + natural.iter().sum::<f32>();
     let header_container = build_header(
         theme,
         &columns,
@@ -459,7 +460,7 @@ fn render_with<'a, Message: Clone + 'a>(
         return scrollable(
             column![header_container, header_divider, body].width(Length::Fixed(narrow_width)),
         )
-        .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(6.0).scroller_width(6.0)))
+        .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(6.0).scroller_width(6.0).spacing(2.0)))
         .into();
     }
     if flat {

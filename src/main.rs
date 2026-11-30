@@ -136,19 +136,25 @@ fn ensure_default_admin(db: &Database) {
     log::warn!("Log in and change this password as soon as possible.");
 }
 
-/// Temporary development startup session: open the app directly as the
-/// first active user while authentication UI is being finalized.
+/// Temporary development startup session: open the app directly as an
+/// active user while authentication UI is being finalized. An active user
+/// who may manage users (an administrator) is preferred, so Settings opens
+/// with Users & Roles; otherwise the first active user.
 fn load_startup_user(db: &Database) -> User {
-    UserRepository::new(db.clone())
-        .list_users()
-        .expect("failed to load startup user")
-        .into_iter()
-        .find(|user| user.is_active)
-        .map(|mut user| {
-            user.must_change_password = false;
-            user
-        })
+    let users = UserRepository::new(db.clone()).list_users().expect("failed to load startup user");
+    let auth = memonbooks::backend::services::auth_service::AuthService::new(db.clone());
+    pick_startup_user(users, |user| auth.has_permission(user, "users.manage").unwrap_or(false))
         .expect("no active user available for startup session")
+}
+
+/// The startup user among `users`: the first active one who `is_admin`,
+/// else the first active one. The password-change flag is cleared.
+fn pick_startup_user(users: Vec<User>, is_admin: impl Fn(&User) -> bool) -> Option<User> {
+    let active: Vec<User> = users.into_iter().filter(|user| user.is_active).collect();
+    let index = active.iter().position(&is_admin).or(if active.is_empty() { None } else { Some(0) })?;
+    let mut user = active.into_iter().nth(index)?;
+    user.must_change_password = false;
+    Some(user)
 }
 
 /// OS-level light/dark detection, consulted only at launch and only
@@ -1646,6 +1652,37 @@ mod tests {
             std::env::temp_dir().join("mb_appearance_test"),
             user,
         )
+    }
+
+    #[test]
+    fn startup_user_prefers_an_administrator_else_the_first_active_user() {
+        let user = |name: &str, active: bool| {
+            let mut u = User::new(name, name, "hash", 1);
+            u.is_active = active;
+            u
+        };
+        let users = || vec![user("off", false), user("ayesha", true), user("sami", true)];
+        assert_eq!(pick_startup_user(users(), |u| u.username == "sami").unwrap().username, "sami");
+        assert_eq!(pick_startup_user(users(), |_| false).unwrap().username, "ayesha");
+        assert!(pick_startup_user(vec![user("off", false)], |_| true).is_none());
+    }
+
+    #[test]
+    fn settings_opens_on_users_and_roles_only_for_those_who_manage_users() {
+        let mut app = app();
+        app.can_manage_users = true;
+        let panes = app.settings_panes();
+        assert_eq!(panes.first().map(|p| p.0.as_str()), Some("Users & Roles"));
+        assert_eq!(app.settings_tab, 0, "Settings opens on the first tab");
+        for tab in 0..panes.len() {
+            app.update(Message::SettingsTab(tab));
+            app.route = Route::Settings;
+            let _ = app.view();
+        }
+        app.can_manage_users = false;
+        let panes = app.settings_panes();
+        assert!(panes.iter().all(|p| p.0 != "Users & Roles"));
+        assert_eq!(panes.first().map(|p| p.0.as_str()), Some("Config Lists"));
     }
 
     #[test]

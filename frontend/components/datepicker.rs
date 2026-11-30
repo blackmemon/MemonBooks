@@ -2,7 +2,7 @@
 //! `mm/dd/yyyy` with a calendar icon that opens a month grid. The grid is a
 //! panel the page places under its fields while the picker is open.
 
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use iced::widget::{button, column, container, row, text, Space};
 use iced::{Alignment, Element, Length, Theme as IcedTheme};
 
@@ -48,12 +48,17 @@ pub fn field<'a, M: Clone + 'a>(theme: Theme, value: &str, open: bool, on_toggle
     let date = calendar::parse(value);
     let label = date.map_or("mm/dd/yyyy".to_string(), calendar::display);
     let color = if date.is_some() { theme.text_primary() } else { theme.neutral_front() };
+    // `.inp`: 36 px high like every other input of the form.
     button(
-        row![text(label).size(typography::form_input()).color(color).width(Length::Fill), icons::icon(icons::CALENDAR).size(typography::icon()).color(theme.neutral_front())]
-            .align_y(Alignment::Center),
+        container(
+            row![text(label).size(typography::form_input()).color(color).width(Length::Fill), icons::icon(icons::CALENDAR).size(typography::label()).color(theme.neutral_front())]
+                .align_y(Alignment::Center),
+        )
+        .center_y(Length::Fill),
     )
     .width(Length::Fill)
-    .padding([spacing::SPACE_10, spacing::SPACE_12])
+    .height(Length::Fixed(spacing::grown(spacing::CONTROL_HEIGHT)))
+    .padding([0.0, spacing::SPACE_12])
     .style(field_style(theme, open))
     .on_press(on_toggle)
     .into()
@@ -129,6 +134,96 @@ pub fn panel<'a, M: Clone + 'a>(
         button(text("Clear").size(typography::caption())).padding([spacing::SPACE_4, spacing::SPACE_10]).style(button_style::plain(theme)).on_press(on_pick(None)),
         Space::with_width(Length::Fill),
         button(text("Today").size(typography::caption())).padding([spacing::SPACE_4, spacing::SPACE_10]).style(button_style::plain(theme)).on_press(on_pick(Some(today))),
+    ];
+    container(column![head, grid, foot].spacing(spacing::SPACE_8))
+        .padding(spacing::SPACE_12)
+        .width(Length::Shrink)
+        .style(move |_: &IcedTheme| container::Style {
+            background: Some(iced::Background::Color(theme.popover())),
+            border: borders::card(theme, states::RADIUS_LG),
+            ..Default::default()
+        })
+        .into()
+}
+
+/// The artifact's month input (`<input type=month>`): "November 2026" (or
+/// the browser's "Month, Year" placeholder) and the calendar icon. `value`
+/// is `YYYY-MM`.
+pub fn month_field<'a, M: Clone + 'a>(theme: Theme, value: &str, open: bool, on_toggle: M) -> Element<'a, M> {
+    let first = calendar::parse(&format!("{value}-01"));
+    let label = first.map_or("Month, Year".to_string(), |d| calendar::title(calendar::month_of(d)));
+    let color = if first.is_some() { theme.text_primary() } else { theme.neutral_front() };
+    // `.inp`: 36 px high like every other input of the form.
+    button(
+        container(
+            row![text(label).size(typography::form_input()).color(color).width(Length::Fill), icons::icon(icons::CALENDAR).size(typography::label()).color(theme.neutral_front())]
+                .align_y(Alignment::Center),
+        )
+        .center_y(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(spacing::grown(spacing::CONTROL_HEIGHT)))
+    .padding([0.0, spacing::SPACE_12])
+    .style(field_style(theme, open))
+    .on_press(on_toggle)
+    .into()
+}
+
+/// The month list for `state` (its `month.0` is the year shown): arrows move
+/// a year (`on_shift(+-12)`), twelve month buttons pick the first day of the
+/// month, Clear sends `None`, This month the current one.
+pub fn month_panel<'a, M: Clone + 'a>(
+    theme: Theme,
+    state: State,
+    chosen: Option<NaiveDate>,
+    on_shift: impl Fn(i32) -> M,
+    on_pick: impl Fn(Option<NaiveDate>) -> M,
+) -> Element<'a, M> {
+    let today = chrono::Utc::now().date_naive();
+    let arrow = |glyph: &'static str, delta: i32| {
+        button(icons::icon(glyph).size(typography::icon()).center())
+            .width(Length::Fixed(spacing::CONTROL_HEIGHT_SM))
+            .height(Length::Fixed(spacing::CONTROL_HEIGHT_SM))
+            .padding(0)
+            .style(button_style::plain(theme))
+            .on_press(on_shift(delta))
+    };
+    let head = row![
+        arrow(icons::CHEVRON_LEFT, -12),
+        text(state.month.0.to_string()).size(typography::label()).font(fonts::SEMIBOLD).color(theme.text_primary()).width(Length::Fill).center(),
+        arrow(icons::CHEVRON_RIGHT, 12),
+    ]
+    .align_y(Alignment::Center);
+    let mut grid = column![].spacing(spacing::SPACE_2);
+    for quarter in 0..4u32 {
+        grid = grid.push(
+            row((1..=3u32)
+                .map(|i| {
+                    let m = quarter * 3 + i;
+                    let date = NaiveDate::from_ymd_opt(state.month.0, m, 1);
+                    let style: DayStyle = if chosen.map(calendar::month_of) == Some((state.month.0, m)) {
+                        Box::new(button_style::primary(theme))
+                    } else if calendar::month_of(today) == (state.month.0, m) {
+                        Box::new(button_style::outlined(theme, true))
+                    } else {
+                        Box::new(button_style::plain(theme))
+                    };
+                    button(text(&calendar::MONTHS[m as usize - 1][..3]).size(typography::caption()).center())
+                        .width(Length::Fixed(spacing::CONTROL_HEIGHT * 1.5))
+                        .height(Length::Fixed(spacing::CONTROL_HEIGHT_SM))
+                        .padding(0)
+                        .style(style)
+                        .on_press(on_pick(date))
+                        .into()
+                })
+                .collect::<Vec<Element<'a, M>>>())
+            .spacing(spacing::SPACE_2),
+        );
+    }
+    let foot = row![
+        button(text("Clear").size(typography::caption())).padding([spacing::SPACE_4, spacing::SPACE_10]).style(button_style::plain(theme)).on_press(on_pick(None)),
+        Space::with_width(Length::Fill),
+        button(text("This month").size(typography::caption())).padding([spacing::SPACE_4, spacing::SPACE_10]).style(button_style::plain(theme)).on_press(on_pick(NaiveDate::from_ymd_opt(today.year(), today.month(), 1))),
     ];
     container(column![head, grid, foot].spacing(spacing::SPACE_8))
         .padding(spacing::SPACE_12)

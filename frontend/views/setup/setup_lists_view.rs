@@ -31,7 +31,7 @@ const DEFAULT_PAGE_SIZE: usize = 10;
 const TITLE: &str = "Business Setup";
 const SUBTITLE: &str = "Tax, fixed assets and other master lists.";
 /// `.note` under the segmented control (`SETUP_TABS` joined).
-const NOTE: &str = "Tax Management: Tax Rates, Tax Codes  ·  Fixed Assets: Asset Categories, Fixed Assets  ·  Other Masters: Payment Terms, Departments, Cost Centers, Currencies";
+const NOTE: &str = "Tax Management: Tax Rates, Tax Codes · Fixed Assets: Asset Categories, Fixed Assets · Other Masters: Payment Terms, Departments, Cost Centers, Currencies";
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Form {

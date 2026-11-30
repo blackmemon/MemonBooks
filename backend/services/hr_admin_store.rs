@@ -233,6 +233,27 @@ impl HrAdminStore {
         Self { db }
     }
 
+    /// An HR setting of the company (`hr_levels`, `hr_ot_mult`, `hr_work_days`,
+    /// `hr_tax_on`), or `default` while none is saved.
+    pub fn config(&self, company: i64, key: &str, default: &str) -> String {
+        self.db
+            .with_connection(|c| {
+                Ok(c.query_row("SELECT value FROM app_settings WHERE company_id=?1 AND key=?2", params![company, key], |r| r.get::<_, String>(0)).optional()?)
+            })
+            .unwrap_or(None)
+            .unwrap_or_else(|| default.to_string())
+    }
+
+    pub fn set_config(&self, company: i64, key: &str, value: &str) -> AppResult<()> {
+        self.db.with_connection(|c| {
+            c.execute(
+                "INSERT INTO app_settings(company_id, key, value) VALUES (?1,?2,?3) ON CONFLICT(company_id, key) DO UPDATE SET value=excluded.value",
+                params![company, key, value.trim()],
+            )?;
+            Ok(())
+        })
+    }
+
     /// Stores a pasted log's punches against `device`. `names` maps an
     /// employee code to the employee's name; other codes are `Unknown code`.
     /// Returns how many punches were stored; the device's name must be given.

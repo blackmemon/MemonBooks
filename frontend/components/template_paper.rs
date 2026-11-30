@@ -222,7 +222,16 @@ pub fn view<'a, M: 'a>(theme: Theme, p: Paper<'a>) -> Element<'a, M> {
             border: borders::card(theme, states::RADIUS_MD),
             ..Default::default()
         });
-    container(paper).width(Length::Fill).center_x(Length::Fill).into()
+    // The tray the artifact seats the page in (`--bg` with padding and a border).
+    container(container(paper).width(Length::Fill).center_x(Length::Fill))
+        .padding(spacing::card_pad())
+        .width(Length::Fill)
+        .style(move |_: &iced::Theme| container::Style {
+            background: Some(Background::Color(theme.page_bg())),
+            border: borders::card(theme, states::RADIUS_MD),
+            ..Default::default()
+        })
+        .into()
 }
 
 /// The watermark's font size is this part of the page's shorter side (`.dtwm`).

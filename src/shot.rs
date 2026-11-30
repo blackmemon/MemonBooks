@@ -227,6 +227,8 @@ fn script(app: &mut MemonBooks, s: &str) {
                 app.update(Message::Dashboard(memonbooks::frontend::views::dashboard::dashboard_view::Message::OpenEntry(id)));
             }
         }
+        // The entry dialog itself (the real click opens the document's drawer when a document made the entry).
+        "dashdlg" => app.dashboard.open = app.dashboard_first_entry(),
         "cust" => {
             use memonbooks::frontend::views::accounting::maintain::{customers_view as cv, maintain_view as mv};
             let send = |app: &mut MemonBooks, m: cv::Message| app.update(Message::Maintain(mv::Message::Customers(m)));
@@ -344,6 +346,7 @@ fn script(app: &mut MemonBooks, s: &str) {
             "reverse" => app.update(Message::Workflow(memonbooks::frontend::views::workflows::workflow_view::Message::Reverse)),
             _ => {}
         },
+        "toast" => app.toast = Some((s.split_once(':').map(|x| x.1).unwrap_or("Saved").to_string(), std::time::Instant::now())),
         "palette" => app.update(Message::OpenPalette),
         "notif" => app.update(Message::ToggleNotifications),
         "user" => app.update(Message::ToggleUserMenu),

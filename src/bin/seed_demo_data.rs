@@ -2296,6 +2296,56 @@ fn seed_workflow_documents(db: &memonbooks::database::database::Database, compan
         let mut log = memonbooks::backend::services::hr_admin_store::simulated_log(&codes, day);
         log.push_str(&format!("9999, {day} 09:05\n"));
         let _ = hr.sync_punches(company_id, "Main gate scanner", &log);
+        // The lists of the other HR Admin pages, as the artifact's demo company starts with.
+        {
+            let who = |i: usize| employees.get(i % employees.len().max(1)).map(|e| format!("{} {}", e.get("First Name"), e.get("Last Name")).trim().to_string()).unwrap_or_default();
+            let day = |n: i64| (Utc::now().date_naive() + chrono::Duration::days(n)).to_string();
+            let put = |list: ListKind, name: &str, values: &[&str]| {
+                let mut r = MasterRecord::new(company_id, list);
+                r.name = name.to_string();
+                for (i, v) in values.iter().enumerate() {
+                    if i < r.values.len() {
+                        r.values[i] = (*v).to_string();
+                    }
+                }
+                let _ = repo.save(&r);
+            };
+            for (n, a, b, g, k) in [("Morning", "09:00", "18:00", "10", "60"), ("Evening", "14:00", "22:00", "10", "45"), ("Night", "22:00", "06:00", "15", "45")] {
+                put(ListKind::Shifts, n, &[a, b, g, k]);
+            }
+            for (d, n, t) in [("2026-11-09", "Iqbal Day", "Public"), ("2026-12-25", "Quaid-e-Azam Day", "Public"), ("2027-01-01", "New Year", "Company"), ("2027-02-05", "Kashmir Day", "Public")] {
+                put(ListKind::Holidays, n, &[d, t]);
+            }
+            for (n, d, p, c, e) in [("Annual leave", "14", "Yes", "5", "Yes"), ("Sick leave", "10", "Yes", "0", "No"), ("Casual leave", "8", "Yes", "0", "No"), ("Unpaid leave", "30", "No", "0", "No"), ("Compensatory off", "6", "Yes", "0", "No")] {
+                put(ListKind::LeaveTypes, n, &[d, p, c, e]);
+            }
+            put(ListKind::LeaveRequests, &who(1), &["Annual leave", &day(3), &day(5), "3", "2", "Pending Manager", "Family function", ""]);
+            put(ListKind::LeaveRequests, &who(2), &["Sick leave", &day(-9), &day(-8), "2", "2", "Approved", "Fever", ""]);
+            put(ListKind::LeaveRequests, &who(4), &["Casual leave", &day(-20), &day(-20), "1", "2", "Rejected", "Personal work", ""]);
+            put(ListKind::EmployeeDocuments, &who(0), &["CNIC", "35202-1234567-1", &day(-700), &day(1500), "", "National ID card"]);
+            put(ListKind::EmployeeDocuments, &who(1), &["Certificate", "RMC-884", &day(-900), "", "", "Retail management certificate"]);
+            put(ListKind::EmployeeDocuments, &who(2), &["Visa / permit", "WP-5521", &day(-330), &day(25), "", "Work permit"]);
+            put(ListKind::EmployeeDocuments, &who(3), &["Medical", "FC-102", &day(-400), &day(-10), "", "Fitness certificate"]);
+            put(ListKind::Contracts, &who(0), &["Permanent", "2023-04-01", "", "0", "30", "Standard terms of employment apply.", "Active"]);
+            put(ListKind::Contracts, &who(2), &["Fixed term", "2026-01-01", &day(40), "90", "30", "Standard terms of employment apply.", "Active"]);
+            put(ListKind::Contracts, &who(4), &["Probation", "2026-08-01", &day(-3), "90", "15", "Standard terms of employment apply.", "Active"]);
+            put(ListKind::Loans, &who(2), &["Loan", "120000", "12", "Paid out", "10000", "Home repair"]);
+            put(ListKind::Loans, &who(5), &["Advance", "20000", "2", "Requested", "10000", "Medical bills"]);
+            for (st, c, k, t, v) in [("Standard staff", "House rent", "Earning", "Percent", "10"), ("Standard staff", "Medical allowance", "Earning", "Fixed", "2000"), ("Standard staff", "Union fund", "Deduction", "Fixed", "200"), ("Management", "Car allowance", "Earning", "Fixed", "15000"), ("Management", "Entertainment", "Earning", "Percent", "5")] {
+                put(ListKind::SalaryStructures, st, &[c, k, t, v]);
+            }
+            put(ListKind::IncrementRules, "Annual increment 10%", &["Percent", "10", "12", ""]);
+            put(ListKind::IncrementRules, "Fixed top-up", &["Amount", "3000", "6", ""]);
+            for (i, (f, t, r, x)) in [("0", "600000", "0", "0"), ("600000", "1200000", "5", "0"), ("1200000", "2200000", "15", "30000"), ("2200000", "3200000", "25", "180000"), ("3200000", "4100000", "30", "430000"), ("4100000", "0", "35", "700000")].into_iter().enumerate() {
+                put(ListKind::TaxSlabs, &format!("Slab {}", i + 1), &[f, t, r, x]);
+            }
+            put(ListKind::DeductionRules, "EOBI employee share", &["Fixed", "370", "0", "No"]);
+            put(ListKind::DeductionRules, "Professional tax", &["Percent", "0.5", "500", "No"]);
+            let month = Utc::now().format("%Y-%m").to_string();
+            put(ListKind::Overtime, &who(3), &[&month, "10", "1.5", "Approved"]);
+            put(ListKind::Overtime, &who(5), &[&month, "6", "1.5", "Pending"]);
+            put(ListKind::Separations, &who(5), &["Resignation", &day(-6), &day(24), "Moving to another city", "Submitted", ""]);
+        }
         let _ = hr.simulate_sync(company_id, "Warehouse face reader", Utc::now().date_naive());
         let period = Utc::now().format("%Y-%m").to_string();
         let ids: Vec<i64> = employees.iter().filter_map(|e| e.id).collect();

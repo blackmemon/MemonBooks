@@ -775,7 +775,7 @@ fn library(state: &State, theme: Theme) -> Element<'_, Message> {
                 Cell::text(c[4].clone()),
                 Cell::text(c[5].clone()),
                 Cell::text(c[6].clone()),
-                if t.is_default() { Cell::status("Default", BadgeTone::Positive) } else { Cell::text("—") },
+                if t.is_default() { Cell::status("Default", BadgeTone::Neutral) } else { Cell::status("—", BadgeTone::Neutral) },
                 if t.active { Cell::status("Active", BadgeTone::Positive) } else { Cell::status("Inactive", BadgeTone::Neutral) },
                 Cell::text(c[9].clone()),
             ])
@@ -850,8 +850,9 @@ fn library(state: &State, theme: Theme) -> Element<'_, Message> {
 
 /// `isNote`: a muted explanation line in a card.
 fn note<'a>(theme: Theme, value: &str) -> Element<'a, Message> {
-    container(labels::muted(theme, value.to_string(), typography::label()))
-        .padding(spacing::SPACE_20)
+    // `.anote`: 12/16 padding, 14 px text in the normal colour.
+    container(text(value.to_string()).size(typography::label()).color(theme.text_primary()))
+        .padding([spacing::SPACE_12, spacing::SPACE_16])
         .width(Length::Fill)
         .style(panels::card(theme, states::RADIUS_LG))
         .into()
@@ -870,7 +871,13 @@ fn text_box<'a>(theme: Theme, value: &str, on_input: impl Fn(String) -> Message 
 }
 
 fn read_only<'a>(theme: Theme, value: &str) -> Element<'a, Message> {
-    text_input("", value).style(inputs::text(theme)).size(typography::form_input()).padding([spacing::SPACE_10, spacing::SPACE_12]).width(Length::Fill).into()
+    // `.inp.aro`: read-only, but in the normal text colour.
+    text_input("", value)
+        .style(move |t, s| iced::widget::text_input::Style { value: theme.text_primary(), ..inputs::text(theme)(t, s) })
+        .size(typography::form_input())
+        .padding([spacing::SPACE_10, spacing::SPACE_12])
+        .width(Length::Fill)
+        .into()
 }
 
 fn select<'a>(theme: Theme, options: Vec<String>, value: &str, on: impl Fn(String) -> Message + 'a) -> Element<'a, Message> {
@@ -889,8 +896,7 @@ fn with_hint<'a>(theme: Theme, body: Element<'a, Message>, hint: &str) -> Elemen
 fn actions<'a>(theme: Theme, buttons: Vec<(&'static str, Message, bool)>) -> Element<'a, Message> {
     let mut line = row![iced::widget::Space::with_width(Length::Fill)].spacing(spacing::SPACE_8);
     for (label, m, primary) in buttons {
-        let b = button(text(label).size(typography::label()).font(fonts::MEDIUM)).padding([spacing::SPACE_8, spacing::SPACE_16]).on_press(m);
-        line = line.push(if primary { b.style(button_style::primary(theme)) } else { b.style(button_style::outlined(theme, false)) });
+        line = line.push(list_page::step_button(theme, label, primary, Some(m)));
     }
     line.into()
 }
@@ -936,7 +942,13 @@ fn render<'a>(state: &'a State, theme: Theme, t: &'a Template, f: F) -> (u16, El
                 "company" | "branch" | "customer" if t.get(key).is_empty() => options.first().cloned().unwrap_or_default(),
                 k => t.get(k).to_string(),
             };
-            (if wide { 2 } else { 1 }, card_blocks::field(theme, label, select(theme, options, &value, move |v| Message::Set(key, v)), 1))
+            let hint = match key {
+                "page.size" => "Thermal receipts grow to fit the content.",
+                "page.pages" => "Fit on one page shrinks the text if needed.",
+                _ => "",
+            };
+            let body = with_hint(theme, select(theme, options, &value, move |v| Message::Set(key, v)), hint);
+            (if wide { 2 } else { 1 }, card_blocks::field(theme, label, body, 1))
         }
         F::Check(label, key) => {
             let on = if key == "def" { t.is_default() } else { t.flag(key) };
@@ -952,7 +964,10 @@ fn render<'a>(state: &'a State, theme: Theme, t: &'a Template, f: F) -> (u16, El
             .into();
             (2, card_blocks::field(theme, label, line, 1))
         }
-        F::Read(label, value, wide) => (if wide { 2 } else { 1 }, card_blocks::field(theme, label, read_only(theme, &value), 1)),
+        F::Read(label, value, wide) => {
+            let hint = if label == "Orientation" { "Thermal paper is always portrait." } else { "" };
+            (if wide { 2 } else { 1 }, card_blocks::field(theme, label, with_hint(theme, read_only(theme, &value), hint), 1))
+        }
     }
 }
 
@@ -988,7 +1003,7 @@ fn toolbar<'a>(state: &'a State, theme: Theme, t: &'a Template) -> Vec<Element<'
     ];
     let designing = state.sub == BUILDER || state.sub == PRINT;
     if designing {
-        fields.push((2, card_blocks::field(theme, "Version note", with_hint(theme, text_box(theme, &state.note, Message::Note), "What did you change? (optional)"), 1)));
+        fields.push((2, card_blocks::field(theme, "Version note", text_input("What did you change? (optional)", &state.note).on_input(Message::Note).style(inputs::text(theme)).size(typography::form_input()).padding([spacing::SPACE_10, spacing::SPACE_12]).width(Length::Fill).into(), 1)));
     }
     let mut out: Vec<Element<'a, Message>> = vec![card_blocks::card(theme, "Template", &format!("{}  ·  {}", t.doc, t.get("lang")), card_blocks::grid(fields, 4))];
     if !state.errors.is_empty() {

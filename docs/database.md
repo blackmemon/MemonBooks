@@ -59,7 +59,7 @@ Connection handling (`database/database.rs`): one `rusqlite::Connection` shared 
 
 ## 4. Migration list
 
-29 migrations, in application order.
+48 migrations (`SELECT COUNT(*) FROM schema_migrations` on a seeded database), in application order. The table lists the first 29; the later ones are in the second table below.
 
 | Version | Name | Defined in | Effect |
 |--------:|------|------------|--------|
@@ -92,6 +92,29 @@ Connection handling (`database/database.rs`): one `rusqlite::Connection` shared 
 | 1700 | `hr_and_payroll_schema` | `organization_repository.rs` | `employees`, `salary_structures`, `salary_components`, `attendance_records`, `leave_requests`, `payroll_runs`, `payroll_entries` |
 | **1810** | `warehouse_layout_schema` | `backend/warehouse_layout/repository.rs` | `warehouse_layouts`, `warehouse_bins`, `bin_placements` |
 | 2000 | `native_document_workflows` | `document_repository.rs` + `database/migrations/2000_native_workflows.sql` | `workflow_documents`, `workflow_fields`, `workflow_attachments`, `workflow_templates`, `workflow_template_fields`, `workflow_credits`, `workflow_allocations`, index `workflow_company_kind` |
+
+Migrations added after 2000 and a few small ones the table above skips (application order, names as stored in `schema_migrations`):
+
+| Version | Name | Defined in |
+|--------:|------|------------|
+| 503 | `accounts_opening_balance` | `accounting_repository.rs` |
+| 906 | `customer_profile_fields` | `party_repository.rs` |
+| 907 | `vendor_master_list_fields` | `party_repository.rs` |
+| 1101 | `warehouse_profile_fields` | `inventory_repository.rs` |
+| 1102 | `product_reorder_and_wholesale` | `inventory_repository.rs` |
+| 1202 | `bank_accounts_title_kind_branch_opened` | `banking_repository.rs` |
+| 1450 | `tax_rates_applies_to_column` | `tax_repository.rs` |
+| 1811 | `warehouse_rack_settings` | `warehouse_layout/repository.rs` |
+| 2001 | `workflow_documents_archived` | `document_repository.rs` |
+| 2100, 2101 | `master_lists`, `master_lists_more_fields` | `master_lists/mod.rs` (Stores, Units, Categories and the other lists) |
+| 2102 | `app_settings` | `master_lists/settings_store.rs` |
+| 2103 | `company_profiles` | `organization/company_profiles.rs` |
+| 2210 | `security_access_reviews_and_disclosures` | `audit/security.rs` |
+| 2211 | `template_page_setups` | `reports/document_print.rs` |
+| 2300 | `audit_logs_changed_fields` | `audit/audit_logs.rs` |
+| 2301 | `template_designs` | `reports/template_design.rs` |
+| 2302 | `document_numbering` | `settings/numbering.rs` |
+| 2450 | `hr_admin_store` | `services/hr_admin_store.rs` |
 
 Version 1 is also used by two tests inside `backend/backup/*` against throw-away databases; it is not part of the shipped schema.
 

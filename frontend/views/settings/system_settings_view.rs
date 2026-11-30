@@ -11,7 +11,9 @@ use crate::backend::audit::audit_logs::{self, AuditFilter, LogRow};
 use crate::backend::audit::security::{self, Disclosure, FailedSignIn};
 use crate::backend::services::auth_service::AuthService;
 use crate::database::exports::csv;
-use crate::backend::master_lists::settings_store::{SettingsStore, SETTINGS};
+use crate::backend::master_lists::settings_store::{self, SettingsStore, SETTINGS};
+use crate::backend::organization::companies::Company;
+use crate::backend::services::organization_service::OrganizationService;
 use crate::backend::master_lists::ListKind;
 use crate::backend::notifications::templates::render;
 use crate::frontend::components::badges::BadgeTone;
@@ -126,8 +128,44 @@ pub fn load(ctx: &Ctx, tab: usize) -> State {
             state.values.insert(s.key.to_string(), store.get(ctx.company_id, s.key));
         }
     }
+    fill_business(&mut state, ctx);
     open_tab(&mut state, ctx);
     state
+}
+
+/// The Business settings start from the company: its name is the business
+/// name and its base currency the currency until they are saved; an old
+/// free-text fiscal year start falls back to the first month.
+fn fill_business(state: &mut State, ctx: &Ctx) {
+    let company = OrganizationService::new(ctx.db.clone()).get_company(ctx.company_id).ok();
+    if state.values.get("business_name").is_none_or(|v| v.is_empty()) {
+        state.values.insert("business_name".into(), company.as_ref().map(|c| c.name.clone()).unwrap_or_default());
+    }
+    if state.values.get("currency").is_none_or(|v| v.is_empty()) {
+        let base = company.map(|c| c.base_currency_code).unwrap_or_default();
+        let currency = if settings_store::CURRENCIES.contains(&base.as_str()) { base } else { settings_store::CURRENCIES[0].to_string() };
+        state.values.insert("currency".into(), currency);
+    }
+    if !state.values.get("fiscal_year_start").is_some_and(|v| settings_store::MONTHS.contains(&v.as_str())) {
+        state.values.insert("fiscal_year_start".into(), settings_store::MONTHS[0].to_string());
+    }
+    if !state.values.get("date_format").is_some_and(|v| ["DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD"].contains(&v.as_str())) {
+        state.values.insert("date_format".into(), "DD/MM/YYYY".to_string());
+    }
+}
+
+/// Saving the Business settings renames the company to the business name.
+fn rename_company(state: &mut State, ctx: &Ctx) {
+    let service = OrganizationService::new(ctx.db.clone());
+    let name = state.values.get("business_name").cloned().unwrap_or_default();
+    if let Ok(company) = service.get_company(ctx.company_id) {
+        if company.name != name.trim() {
+            let updated = Company { name: name.trim().to_string(), ..company };
+            if let Err(err) = service.update_company(&updated) {
+                state.error = Some(err.to_string());
+            }
+        }
+    }
 }
 
 fn open_tab(state: &mut State, ctx: &Ctx) {
@@ -192,6 +230,17 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx) {
         }
         Message::SaveGroup(group) => {
             let store = SettingsStore::new(ctx.db.clone());
+            // Every problem at once, as the artifact's "Please fix the following".
+            let problems: Vec<String> = SETTINGS[group]
+                .1
+                .iter()
+                .filter_map(|s| settings_store::problem(s.key, state.values.get(s.key).map_or("", String::as_str)))
+                .collect();
+            if !problems.is_empty() {
+                state.error = Some(problems.join("\n"));
+                state.message = None;
+                return;
+            }
             for s in SETTINGS[group].1 {
                 let value = state.values.get(s.key).cloned().unwrap_or_default();
                 if let Err(err) = store.set(ctx.company_id, s.key, &value) {
@@ -199,6 +248,9 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx) {
                     state.message = None;
                     return;
                 }
+            }
+            if group == 0 {
+                rename_company(state, ctx);
             }
             state.error = None;
             state.message = Some(
@@ -215,6 +267,7 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx) {
             for s in SETTINGS[group].1 {
                 state.values.insert(s.key.to_string(), store.get(ctx.company_id, s.key));
             }
+            fill_business(state, ctx);
             state.error = None;
             state.message = Some("Changes discarded".into());
         }
@@ -326,18 +379,32 @@ pub fn update(state: &mut State, message: Message, ctx: &Ctx) {
     }
 }
 
-/// The merged text of an email template, with sample values.
+/// The artifact's placeholders and the sample value each shows in a preview.
+const EMAIL_SAMPLE: [(&str, &str); 7] = [
+    ("customer", "Al-Noor Textiles"),
+    ("document_no", "SI-1001"),
+    ("date", "2026-11-19"),
+    ("amount", "Rs 12,500.00"),
+    ("due_date", "2026-12-10"),
+    ("days_overdue", "0"),
+    ("company", "Memonbooks Trading Pvt Ltd"),
+];
+
+/// Replaces every known `{placeholder}` of `text` with its sample value; an
+/// unknown one stays as it is.
+pub fn email_merge(text: &str) -> String {
+    let sample: HashMap<String, String> = EMAIL_SAMPLE.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    // Older templates used `{{key}}`.
+    let mut out = render(text, &sample);
+    for (key, value) in EMAIL_SAMPLE {
+        out = out.replace(&format!("{{{key}}}"), value);
+    }
+    out
+}
+
+/// The merged subject and message of an email template, with sample values.
 pub fn email_preview(subject: &str, body: &str) -> (String, String) {
-    let sample: HashMap<String, String> = [
-        ("customer", "Al-Noor Textiles"),
-        ("number", "SI-1001"),
-        ("amount", "Rs 12,500.00"),
-        ("due", "2026-12-10"),
-    ]
-    .iter()
-    .map(|(k, v)| (k.to_string(), v.to_string()))
-    .collect();
-    (render(subject, &sample), render(body, &sample))
+    (email_merge(subject), email_merge(body))
 }
 
 /// `.card` with a grid of `fT`/`fS` fields, then the action row.
@@ -363,10 +430,10 @@ fn settings_form(state: &State, group: usize, theme: Theme) -> Element<'_, Messa
             .width(Length::Fill)
             .into()
         };
-        let wide = s.key == "notification_emails";
+        let wide = matches!(s.key, "notification_emails" | "business_name");
         if s.key == "allowed_ips" {
             let fixed = text_input("", "24 hours after sign-in")
-                .style(inputs::text(theme))
+                .style(move |t, s| iced::widget::text_input::Style { value: theme.text_primary(), ..inputs::text(theme)(t, s) })
                 .size(typography::form_input())
                 .padding([spacing::SPACE_10, spacing::SPACE_12])
                 .width(Length::Fill);
@@ -404,12 +471,7 @@ fn settings_form(state: &State, group: usize, theme: Theme) -> Element<'_, Messa
 }
 
 fn action_button<'a>(theme: Theme, label: &'a str, message: Message, primary: bool) -> Element<'a, Message> {
-    let b = button(text(label).size(typography::label()).font(fonts::MEDIUM)).padding([spacing::SPACE_8, spacing::SPACE_16]);
-    if primary {
-        b.style(button_style::primary(theme)).on_press(message).into()
-    } else {
-        b.style(button_style::outlined(theme, false)).on_press(message).into()
-    }
+    list_page::step_button(theme, label, primary, Some(message))
 }
 
 /// `isErr`: "Please fix the following:" over the problem.
@@ -523,7 +585,7 @@ fn compliance_view(state: &State, theme: Theme) -> Element<'_, Message> {
                     vec![
                         C::Text(name.clone()),
                         C::Text(role.clone()),
-                        C::Text(state.last_sign_in.get(id).cloned().unwrap_or_else(|| "Never".into())),
+                        C::Text(state.last_sign_in.get(id).map_or_else(|| "Never".to_string(), |t| t.chars().take(10).collect())),
                         C::Tag(if done { "Reviewed" } else { "Open" }.into(), if done { BadgeTone::Positive } else { BadgeTone::Warning }),
                         if done { C::Text(String::new()) } else { C::Button("Mark reviewed".into(), Message::ReviewUser(*id)) },
                     ]
@@ -797,6 +859,14 @@ pub fn view(state: &State, theme: Theme) -> Element<'_, Message> {
         3 => return templates_view::view(&state.templates, theme).map(Message::Templates),
         4 => {
             let list = master_list_view::view_embedded(&state.list, theme).map(Message::List);
+            let note = container(
+                text("Use these for emails about invoices, quotations and payment reminders. In the subject and message you can use {customer}, {document_no}, {date}, {amount}, {due_date}, {days_overdue} and {company}.")
+                    .size(typography::label())
+                    .color(theme.text_primary()),
+            )
+            .padding([spacing::SPACE_12, spacing::SPACE_16])
+            .width(Length::Fill)
+            .style(crate::frontend::components::panels::card(theme, crate::frontend::components::states::RADIUS_LG));
             let preview = state
                 .list
                 .records
@@ -813,7 +883,7 @@ pub fn view(state: &State, theme: Theme) -> Element<'_, Message> {
                 ),
                 None => labels::muted(theme, "Add a template to see its preview.", typography::label()).into(),
             };
-            return column![list, container(card).padding(gutter())].spacing(spacing::SPACE_12).into();
+            return column![container(note).padding(iced::Padding { bottom: 0.0, ..gutter() }), list, container(card).padding(gutter())].spacing(spacing::SPACE_12).into();
         }
         5 => config_lists(state, theme),
         7 => change_view(state, theme),
@@ -963,9 +1033,9 @@ mod tests {
 
     #[test]
     fn an_email_template_merges_its_fields_with_sample_values() {
-        let (subject, body) = email_preview("Invoice {{number}}", "Dear {{customer}}, please pay {{amount}} by {{due}}.");
+        let (subject, body) = email_preview("Invoice {document_no}", "Dear {{customer}}, please pay {amount} by {due_date}. {nope}");
         assert_eq!(subject, "Invoice SI-1001");
-        assert_eq!(body, "Dear Al-Noor Textiles, please pay Rs 12,500.00 by 2026-12-10.");
+        assert_eq!(body, "Dear Al-Noor Textiles, please pay Rs 12,500.00 by 2026-12-10. {nope}");
     }
 
     #[test]

@@ -2185,10 +2185,10 @@ fn form_view<'a>(state: &'a State, theme: Theme) -> Element<'a, Message> {
     let mut actions = row![Space::with_width(Length::Fill), outlined("Back to list", Message::Back), outlined("Load Template", Message::OpenTemplates)]
         .spacing(spacing::SPACE_8)
         .align_y(Alignment::Center);
-    if draft.kind.posts() {
+    // The artifact shows both on every document, saved or not (Preview Entries
+    // says so when the kind makes no entries).
+    if draft.kind.is_document() {
         actions = actions.push(outlined("Preview Entries", Message::PreviewEntries));
-    }
-    if !adding && draft.kind.is_document() {
         actions = actions.push(outlined("Print PDF", Message::PrintPdf));
     }
     actions = actions.push(outlined("Save as Template", Message::OpenSaveTemplate));
@@ -3013,7 +3013,6 @@ fn input_for<'a>(
     .on_input(on_change)
     .style(inputs::text(theme))
     .size(typography::form_input())
-    .align_x(if crate::backend::transactions::documents::numeric_field(field) { iced::alignment::Horizontal::Right } else { iced::alignment::Horizontal::Left })
     .padding([spacing::SPACE_10, spacing::SPACE_12])
     .width(Length::Fill)
     .into()

@@ -7,7 +7,7 @@ The interface is built to match the design artifact `docs/artifact-design/Memonb
 * Targets (per `PROJECT_SPEC.md`): Linux (Flatpak), Windows (Microsoft Store/MSIX), macOS. Only Linux builds were verified for this documentation.
 * Money is `rust_decimal::Decimal` everywhere – never `f32`/`f64`.
 * Every posted journal entry balances (debits = credits); corrections are reversals.
-* Status: under active development (version 0.1.0, no release yet). `PROJECT_SPEC.md` is the frozen specification and development order.
+* Status: under active development (version 0.1.0, no release yet). `PROJECT_SPEC.md` holds the architecture rules, the source layout and the development order.
 
 ## Contents
 
@@ -29,14 +29,15 @@ Status: **Implemented**, **Partial** or **Planned**. Full table with evidence: [
 |------|--------|
 | Chart of accounts, journal entries (post / reverse), general ledger, trial balance | Implemented |
 | Multi-company, fiscal periods (open/closed/locked rules) | Implemented (no screen to close periods → Partial) |
-| Vendors, customers, bank accounts, warehouses with bin layout, products | Implemented |
+| Vendors, customers, bank accounts, warehouses (rack layout, stock), items / products, stores, units, categories | Implemented |
 | Sales invoices, purchase bills, payments, credit/debit notes, receivables/payables | Implemented |
 | Point of sale (terminals, sessions, cash drawer, barcode) | Implemented |
 | Expenses and claims, fixed assets and depreciation, tax rates | Implemented |
 | Employees | Implemented |
-| Payroll posting, attendance, leave | Partial (backend only) |
+| Payroll posting, attendance, leave (HR Admin and the HR self-service pages) | Implemented |
 | Balance sheet, profit & loss, dashboard, CSV export | Implemented |
-| More reports, XLSX/PDF export, CSV/XLSX import | Partial (library code, no screens) |
+| 22 reports with CSV export and PDF download | Implemented |
+| XLSX export, CSV/XLSX import | Partial (library code, no screens) |
 | Users, roles, password change, Argon2 hashing, TOTP | Partial (login is skipped at start-up; only `users.manage` is enforced) |
 | Backup/restore, licensing, notifications | Partial (backend only) |
 | Light/dark theme, six layouts, font-size setting, responsive tablet and phone layouts | Implemented |
@@ -83,6 +84,9 @@ Other binaries:
 cargo run --bin seed_demo_data      # fill the configured database with a DEMO- company
 cargo run --bin clear_demo_data     # remove it again
 cargo run --bin native_ui_check     # render widgets against an in-memory database (visual check)
+
+# screenshots of the real app, for comparison with the design artifact (see docs/debugging.md)
+XDG_DATA_HOME=/tmp/mbdata MB_SHOT=/tmp/app MB_JOBS=jobs.txt cargo run --features screenshot --bin memonbooks
 ```
 
 Tests (details and per-target commands in [docs/testing-qa.md](docs/testing-qa.md)):
@@ -90,7 +94,7 @@ Tests (details and per-target commands in [docs/testing-qa.md](docs/testing-qa.m
 ```bash
 cargo test --lib -j 1                      # unit tests
 cargo test --test accounting -j 1          # one integration target (also banking, expenses, fixed_assets,
-                                           # inventory, pos, purchases, reports, sales, tax, workflows)
+                                           # inventory, pos, purchases, reports, sales, tax, workflows, flows)
 cargo test --test style_consistency -j 1   # UI rules guard
 cargo clippy -j 1 --all-targets
 cargo fmt --check
@@ -122,7 +126,7 @@ SQLite file `memonbooks.sqlite3` in the per-user data directory:
 | Windows | `%APPDATA%\MemonBooks\MemonBooks\data\` |
 | macOS | `~/Library/Application Support/com.MemonBooks.MemonBooks/` |
 
-Next to it: `logs/memonbooks.log`, `exports/` (CSV output), `uploads/` (attachments). The schema is created and upgraded automatically at start-up (29 migrations).
+Next to it: `logs/memonbooks.log`, `exports/` (CSV output), `uploads/` (attachments). The schema is created and upgraded automatically at start-up (48 migrations).
 
 **Back up the database file and the `uploads/` folder** while the app is closed. The backup and restore code exists but has no button yet. See [docs/database.md](docs/database.md#8-backup-and-restore). The database is not encrypted.
 
@@ -141,7 +145,7 @@ backend/     domain, services, repositories (SQL + migrations)
 database/    SQLite connection, migration runner, CSV/XLSX/PDF import-export
 configs/     paths, environment, preferences
 frontend/    components/ (all styles + widgets), views/ (screens), i18n/ (stubs)
-src/         main.rs (application), lib.rs, bin/ (demo and UI-check tools)
+src/         main.rs (application), shot.rs (screenshot mode), lib.rs, bin/ (demo and UI-check tools)
 tests/       integration tests + style_consistency guard
 assets/      bundled fonts (Geist, Lucide) and the logo SVGs
 tools/       artifact-render (renders the design artifact for comparison)
@@ -164,7 +168,7 @@ docs/        documentation (below)
 | [docs/debugging.md](docs/debugging.md) | Logs, common errors, inspecting the database |
 | [docs/testing-qa.md](docs/testing-qa.md) | Test targets, commands, manual QA checklist |
 | [docs/feature-development.md](docs/feature-development.md) | How to add a feature |
-| [PROJECT_SPEC.md](PROJECT_SPEC.md) | Frozen specification and development order |
+| [PROJECT_SPEC.md](PROJECT_SPEC.md) | Architecture rules, source layout and development order |
 | [CHANGELOG.md](CHANGELOG.md) | Behaviour changes |
 | [docs/Complete_Project_User_Guide.md](docs/Complete_Project_User_Guide.md) | Guide to the earlier Python prototype whose features are being rebuilt |
 | [docs/RUST_IMPLEMENTATION.md](docs/RUST_IMPLEMENTATION.md) | Older requirement checklist (partly outdated) |

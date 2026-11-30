@@ -23,7 +23,7 @@ Related documents: [README](../README.md) · [PRD](prd.md) · [Database](databas
 
 ## 1. Ground rules
 
-1. **Do not restructure the frozen folder layout** (`PROJECT_SPEC.md` §2). Add files in the most consistent existing place.
+1. **Do not restructure the folder layout** (`PROJECT_SPEC.md` §2). Add files in the most consistent existing place and update the tree there.
 2. **Layering:** `View → Service → Repository → Database`. A view never contains SQL or accounting rules.
 3. **Money is `rust_decimal::Decimal`**, stored as TEXT. Never `f32`/`f64`.
 4. **Every posted entry balances**; this is enforced in `transaction_engine`, not in the UI. Posted rows are never edited – reverse them.

@@ -15,7 +15,7 @@ use crate::frontend::components::colors::Theme;
 use crate::frontend::components::{
     button as button_style, calendar, datepicker, dialogs, dropdown, fonts, icons, inputs, labels, list_page, panels, record_drawer, spacing, states, tabs, typography,
 };
-use crate::frontend::views::hr::hr_admin_view::{headcount_field, AttDialog, Message, State, DATE_ATT_FROM, DATE_ATT_TO, DATE_NOTICE, DATE_REPORT_FROM, DATE_REPORT_TO};
+use crate::frontend::views::hr::hr_admin_view::{headcount_field, AttDialog, Message, State, DATE_ATT_FROM, DATE_ATT_TO, DATE_MONTH, DATE_NOTICE, DATE_REPORT_FROM, DATE_REPORT_TO};
 
 /// The day letters over the grid's day numbers, Sunday first.
 const WEEKDAYS: [&str; 7] = ["S", "M", "T", "W", "T", "F", "S"];
@@ -97,7 +97,7 @@ fn stat_card<'a>(theme: Theme, label: &str, value: String, note: String, tone: B
 /// The month field with its Today button (`isHd`).
 fn month_row(theme: Theme, state: &State) -> Element<'_, Message> {
     row![
-        container(input(theme, "YYYY-MM", &state.month, Message::Month)).width(Length::Fixed(spacing::SEARCH_WIDTH * 0.7)),
+        container(month_input(theme, state)).width(Length::Fixed(spacing::SEARCH_WIDTH * 0.7)),
         list_page::tool_button(theme, "Today", Message::MonthToday),
     ]
     .spacing(spacing::SPACE_8)
@@ -231,7 +231,7 @@ pub fn attendance(state: &State, theme: Theme) -> Element<'_, Message> {
         theme,
         "Month",
         "",
-        card_blocks::field(theme, "Month", container(input(theme, "YYYY-MM", &state.month, Message::Month)).width(Length::Fixed(spacing::SEARCH_WIDTH)).into(), 1),
+        card_blocks::field(theme, "Month", container(month_input(theme, state)).width(Length::Fixed(spacing::SEARCH_WIDTH)).into(), 1),
     );
     let grid = hr_service::month_grid(&state.list.records, &state.team, &state.month, today(), &state.att_status, &state.att_query);
     let body: Element<'_, Message> = match grid {
@@ -434,6 +434,16 @@ pub fn date_input<'a>(theme: Theme, state: &State, which: usize, value: &str) ->
     body.into()
 }
 
+/// The month field (`<input type=month>`) with its month list under it while open.
+pub fn month_input<'a>(theme: Theme, state: &State) -> Element<'a, Message> {
+    let open = state.picker.open == Some(DATE_MONTH);
+    let mut body = column![datepicker::month_field(theme, &state.month, open, Message::Picker(DATE_MONTH))].spacing(spacing::SPACE_6);
+    if open {
+        body = body.push(datepicker::month_panel(theme, state.picker, calendar::parse(&format!("{}-01", state.month)), Message::PickerShift, |d| Message::Pick(DATE_MONTH, d)));
+    }
+    body.into()
+}
+
 /// `attDlg`: Mark attendance for a range of days.
 fn attendance_dialog<'a>(state: &'a State, theme: Theme, d: &'a AttDialog) -> Element<'a, Message> {
     use record_drawer::{Field, FieldKind};
@@ -474,7 +484,7 @@ pub fn reports(state: &State, theme: Theme) -> Element<'_, Message> {
     let dept = if state.rep_dept.is_empty() { depts[0].clone() } else { state.rep_dept.clone() };
     let fields = vec![
         (1, card_blocks::field(theme, "Report", select(theme, names.clone(), chosen, move |n| Message::Report(names.iter().position(|x| *x == n).unwrap_or(0))), 1)),
-        (1, card_blocks::field(theme, "Month", input(theme, "YYYY-MM (blank for all)", &state.month, Message::Month), 1)),
+        (1, card_blocks::field(theme, "Month", month_input(theme, state), 1)),
         (1, card_blocks::field(theme, "From (optional)", date_input(theme, state, DATE_REPORT_FROM, &state.rep_from), 1)),
         (1, card_blocks::field(theme, "To (optional)", date_input(theme, state, DATE_REPORT_TO, &state.rep_to), 1)),
         (

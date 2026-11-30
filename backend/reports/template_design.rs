@@ -157,7 +157,7 @@ pub fn defaults() -> BTreeMap<String, String> {
 pub struct Template {
     /// The master record's id; `None` until first saved.
     pub id: Option<i64>,
-    /// The record's code (`TPL-001`).
+    /// The record's code (`TP-001`).
     pub code: String,
     pub name: String,
     pub doc: String,
